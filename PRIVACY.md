@@ -11,11 +11,14 @@ installing or operating it. The connections it can make are listed here, each wi
 | **Updates** from GitHub (`api.github.com`, `github.com`) | Every two hours, only while Settings › About › "Download updates automatically" is on, and when you press "Check for updates" | An ordinary request for the list of releases, then the download of the new version | Turn "Download updates automatically" off. The Microsoft Store edition asks the Store instead, and the Store installs the update |
 | **Add-on catalogue** from GitHub (`raw.githubusercontent.com`) | When you open Settings › Add-ons, and when you install an add-on | An ordinary request for the catalogue file and the add-on's download | Do not open the Add-ons page |
 | **Weather in the Dock** from Open-Meteo (`api.open-meteo.com`, `geocoding-api.open-meteo.com`) | Only when the experimental Dock is on AND you typed a city, or turned on "Use my location" (both off by default); every 30 minutes | The city you typed, or your position rounded to about a kilometre | Leave the city empty and "Use my location" off |
+| **GitHub widget in the Dock** (`github.com`), added by neomatrix-dock | Only when the widget is on AND you typed a user name (both off by default); twice an hour or less | An ordinary request for that user's public contributions page | Switch the widget off or leave the name empty |
 | **Web search** in HyperSearch | Only when you pick "Search the web" | Your search text, to the search engine you chose, in your browser | Do not pick a web result |
 | **Ferry** (files to your other computers) | Only when you turn Ferry on (off by default) | Device discovery and the files you send, on your local network only, directly between your devices | Leave Ferry off |
 | **Links** (GitHub, the website, Discord, donations, the speed test's share link) | Only when you click them | Your browser opens the page | Do not click them |
 
 Network folders, FTP servers and phones you open are reached because you opened them, with the credentials you gave Windows or the app.
+
+The Dock's Claude widget makes no connection: it reads one local file that the Claude desktop app writes, with the usage percentages.
 
 ## Third parties
 
@@ -29,4 +32,4 @@ rustyfiles is removed with Windows Settings › Apps › Installed apps › rust
 Scoop copy). Your settings stay in `%APPDATA%\rustyfiles` until you delete that folder. Anything rustyfiles changed in
 Windows on your request (default file manager, Open / Save dialogs, the Dock) is given back when you turn it off in Settings.
 
-Questions: open an issue at https://github.com/gelenmedya/rustyfiles/issues.
+Questions: open an issue at https://github.com/neomatrixcode/neomatrix-dock/issues.
