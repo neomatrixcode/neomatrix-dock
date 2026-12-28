@@ -166,7 +166,14 @@ impl AppMenu {
 
 /// The Start panel's measures at the size chosen in Settings (100 % where there are no settings: a test).
 pub(super) fn dims(cx: &App) -> page::Dims {
-    cx.try_global::<Settings>().map_or(page::DIMS, |s| page::dims(s.dock_start_size))
+    cx.try_global::<Settings>().map_or(page::DIMS, |s| {
+        let d = page::dims(s.dock_start_size);
+        if !blocks::wanted(cx) {
+            return d;
+        }
+        let (w, max_h) = rf_win::dock::startblocks::panel_size(s.dock_start_size);
+        page::Dims { w, max_h, ..d }
+    })
 }
 
 pub struct StartView {
@@ -294,6 +301,9 @@ pub struct StartView {
     detail: detail::Detail,
     _detail: Option<Task<()>>,
     pane_cursor: Option<usize>,
+
+    /// The layout of groups and blocks (`start_blocks.rs`).
+    blocks: blocks::Blocks,
 }
 
 use std::cell::RefCell;
@@ -314,6 +324,9 @@ mod detail;
 // Folders of the pinned grid: their tiles, the open folder, grouping and taking out.
 #[path = "start_folder.rs"]
 mod folder;
+// The other layout: groups, categories and tools.
+#[path = "start_blocks.rs"]
+pub(super) mod blocks;
 
 static WRITER: startpins::OrderedWriter = startpins::OrderedWriter::new();
 
@@ -524,6 +537,7 @@ impl StartView {
             detail: detail::Detail::default(),
             _detail: None,
             pane_cursor: None,
+            blocks: blocks::Blocks::default(),
         };
         // (the list of apps, the pins and the user's name are read when the panel opens, `on_open`: the view is made by the first click
         // on the Start button, so there is nothing to warm up before it, and a timer started here would only read it all a second time)
@@ -574,6 +588,7 @@ impl StartView {
         self.pending = None;
         self.reset_drag(cx);
         self.reset_query(window, cx);
+        self.blocks_open(window, cx);
         // what was opened since this dock started is in the file now
         quick_search::reload_usage();
         self.load_data(cx);
@@ -839,6 +854,7 @@ impl StartView {
             self.spot = None;
         }
         self.grid_page = page::clamp_page(self.grid_page, self.layout.pages);
+        self.blocks_rebuild();
     }
 
     // ------------------------------------------------------------------ the search
@@ -859,7 +875,11 @@ impl StartView {
         self.sel_ix = 0;
         self.pending = None;
         self.app_menu = None;
-        if !search::wants_files(&q) {
+        let filtering = self.blocks_filtering();
+        if filtering {
+            self.blocks_filter();
+        }
+        if filtering || !search::wants_files(&q) {
             self._search = None;
             self._files = None;
             self.local.clear();
@@ -883,10 +903,14 @@ impl StartView {
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
         let work = cx.background_spawn(async move { quick_search::search_local(&query, engine, bookmarks) });
         self._search = Some(cx.spawn(async move |this, cx| {
-            let local = work.await;
+            let mut local = work.await;
             let _ = this.update(cx, |me, cx| {
                 if me.generation != generation {
                     return;
+                }
+                // (that layout searches this PC only)
+                if me.blocks.on {
+                    local.retain(|i| !matches!(i.target, Target::Web { .. }));
                 }
                 me.local = local;
                 me.local_for = generation;
@@ -966,6 +990,10 @@ impl StartView {
 
     fn rebuild_entries(&mut self) {
         self.entries = search::entries(&self.query, &self.local, &self.files, self.files_state);
+        if self.blocks.on && let Some(result) = crate::calc::answer(&self.query) {
+            let item = Item { title: result.clone(), detail: t!("Panoya kopyala").to_string(), target: Target::Calc { result }, section: Section::Calc, score: 0 };
+            self.entries.insert(0, Entry::Item(item));
+        }
         self.sel_ix = self.selection.index(&self.entries);
     }
 
@@ -1563,6 +1591,12 @@ impl StartView {
             }
             self.close_folder(cx);
         }
+        if let Some(done) = self.blocks_key(ev, footer, window, cx) {
+            if done {
+                cx.stop_propagation();
+            }
+            return;
+        }
         // the detail pane's keys, while results are shown (Tab into it, its rows, Ctrl+Shift+Enter)
         if !self.query.trim().is_empty() && !self.entries.is_empty() && self.pane_key(key, m, !footer, cx) {
             cx.stop_propagation();
@@ -1835,6 +1869,9 @@ impl Render for StartView {
             self.icon_scale = scale;
             self.icons.clear();
         }
+        if self.blocks.on {
+            return self.render_blocks(window, cx);
+        }
         let pal = super::panel::palette(cx);
         let dark = pal.mix < 0.5;
         // The island's glass is growing into this panel (the setting "Paneller adalardan büyüyerek açılsın"): the motion decides what is seen
@@ -1956,6 +1993,14 @@ fn theme_of(pal: Palette) -> ThemePalette {
 }
 
 impl StartView {
+    /// What the panel is painted with: the Dock's own colour where the layout takes it, else the popups' fill.
+    fn panel_fill(&self, pal: Palette) -> Hsla {
+        match pal.fill {
+            Some(rgb) => super::look::Tint::new(rgb, 1.0).hsla(),
+            None => glass_watch::dock_panel_fill(pal.mix < 0.5, self.popup.as_ref().is_none_or(|g| g.fallback())),
+        }
+    }
+
     /// With a query: the rows of the quick search, sectioned.
     fn render_results(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
         let (hover, sel_fill) = (pal.hover_fill().hsla(), theme.selection);
@@ -2120,8 +2165,8 @@ impl StartView {
     /// size (its window is shorter than the design size on a small screen), the power menu from the bottom edge.
     fn render_overlays(&mut self, pal: Palette, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        let dark = pal.mix < 0.5;
-        let menu_fill = glass_watch::dock_panel_fill(dark, true);
+        let menu_fill = if self.blocks.on { self.panel_fill(pal) } else { glass_watch::dock_panel_fill(pal.mix < 0.5, true) };
+        let blocks = self.blocks.on;
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla());
         let text = pal.text().hsla();
         let border = pal.separator().hsla();
@@ -2268,8 +2313,9 @@ impl StartView {
                 let mut col = v_flex()
                     .id("start-power-menu")
                     .absolute()
-                    .right(px(power_right))
+                    .map(|d| if blocks { d.left(px(rf_win::dock::startblocks::SIDE_W + 6.0)) } else { d.right(px(power_right)) })
                     .map(|d| match head {
+                        _ if blocks => d.bottom(px(12.0)),
                         Some(h) => d.top(px(h.power_menu_top())),
                         None => d.bottom(px(BOTTOM_H + 6.0)),
                     })

@@ -1,13 +1,40 @@
 //! The dock's slots (icons and thin separators) and the hit test along it. The growth of the icons under the pointer is `magnify`.
 //! Pure: everything is an argument.
 
-use super::layout::{DOCK_PADDING, ICON_GAP, ICON_REST, SEPARATOR_WIDTH};
+use super::layout::{DOCK_PADDING, SEPARATOR_WIDTH, icon_gap, icon_rest};
 
 /// What the dock holds, left to right: icons (apps and places) and thin separators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Icon,
     Separator,
+    /// A widget: as wide as it is (dock units, on the full dock and on the thin one), whatever the pointer does.
+    Wide { w: u16, thin: u16 },
+}
+
+impl Slot {
+    /// The width of an item that does not grow under the pointer; `None` for an icon.
+    pub fn fixed(self) -> Option<f32> {
+        match self {
+            Slot::Icon => None,
+            Slot::Separator => Some(SEPARATOR_WIDTH),
+            Slot::Wide { w, .. } => Some(f32::from(w)),
+        }
+    }
+
+    /// Its width between the thin dock (`grow` 0) and the full one (1), from its width `w` on the full one, where an icon's is `icon` times that.
+    pub fn squeezed(self, w: f32, icon: f32, grow: f32) -> f32 {
+        match self {
+            Slot::Icon => w * icon,
+            Slot::Separator => w,
+            Slot::Wide { thin, .. } => f32::from(thin).min(w) * (1.0 - grow) + w * grow,
+        }
+    }
+}
+
+/// The widths of the items that do not grow, together.
+pub fn fixed_width(slots: &[Slot]) -> f32 {
+    slots.iter().filter_map(|s| s.fixed()).sum()
 }
 
 /// Where each item of the dock lies along its width: `(x, width)` in logical px from the island's left edge, for the given slots
@@ -18,15 +45,15 @@ pub fn slot_spans(slots: &[Slot], icon_sizes: &[f32]) -> Vec<(f32, f32)> {
     let mut out = Vec::with_capacity(slots.len());
     for (i, s) in slots.iter().enumerate() {
         if i > 0 {
-            x += ICON_GAP;
+            x += icon_gap();
         }
         let w = match s {
             Slot::Icon => {
-                let w = icon_sizes.get(icon).copied().unwrap_or(ICON_REST);
+                let w = icon_sizes.get(icon).copied().unwrap_or(icon_rest());
                 icon += 1;
                 w
             }
-            Slot::Separator => SEPARATOR_WIDTH,
+            other => other.fixed().unwrap_or(0.0),
         };
         out.push((x, w));
         x += w;
@@ -69,7 +96,7 @@ pub fn icon_at_spans(x: f32, slots: &[Slot], spans: &[(f32, f32)]) -> Option<usi
             && x >= r
             && x < nl
         {
-            let sep = spans.iter().zip(slots).any(|(&(sx, sw), s)| *s == Slot::Separator && x >= sx && x < sx + sw);
+            let sep = spans.iter().zip(slots).any(|(&(sx, sw), s)| *s != Slot::Icon && x >= sx && x < sx + sw);
             if sep {
                 return None;
             }

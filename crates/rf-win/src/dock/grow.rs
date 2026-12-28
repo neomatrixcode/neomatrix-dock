@@ -138,6 +138,11 @@ pub fn grown_rect(island: Rect, panel: Rect) -> Rect {
     Rect::new(island.left.min(panel.left), island.top.min(panel.top), island.right.max(panel.right), island.bottom.max(panel.bottom))
 }
 
+/// The island's row stays at an end of the grown glass: its bottom, or its top for an island that hangs from the screen's top.
+pub fn row_edge_is_fixed(island: Rect, grown: Rect) -> bool {
+    grown.bottom == island.bottom || grown.top == island.top
+}
+
 fn frect(r: Rect) -> FRect {
     [r.left as f32, r.top as f32, r.width() as f32, r.height() as f32]
 }
@@ -151,10 +156,10 @@ impl Spec {
     /// Whether the island's anchored corner is also a corner of the grown glass (the "corner stays fixed" promise; false only when the
     /// panel had to be moved off the island's edge to fit the screen).
     pub fn corner_is_fixed(&self) -> bool {
-        match self.corner {
-            Corner::BottomLeft => self.grown.left == self.island.left && self.grown.bottom == self.island.bottom,
-            Corner::BottomRight => self.grown.right == self.island.right && self.grown.bottom == self.island.bottom,
-        }
+        (match self.corner {
+            Corner::BottomLeft => self.grown.left == self.island.left,
+            Corner::BottomRight => self.grown.right == self.island.right,
+        }) && row_edge_is_fixed(self.island, self.grown)
     }
 
     /// The frame at position `s` (0 the island, 1 the panel; anything else is cut to that).

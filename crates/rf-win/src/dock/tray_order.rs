@@ -86,6 +86,14 @@ impl StableId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The program's file name without its ending, for an icon that says nothing about itself. `None` for one known by its GUID.
+    pub fn program_name(&self) -> Option<&str> {
+        let (path, _) = self.0.strip_prefix("exe:")?.rsplit_once('|')?;
+        let file = path.rsplit('\\').next()?;
+        let name = file.strip_suffix(".exe").unwrap_or(file);
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 /// Where an icon is moved to.

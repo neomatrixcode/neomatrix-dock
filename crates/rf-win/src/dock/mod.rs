@@ -35,6 +35,7 @@
 //! | `startrecent` | "Önerilenler": the recent documents Windows keeps, chosen newest first, each once, only those still there, with how long ago | the choice |
 //! | `startuser` | the account picture Windows keeps for the signed-in user (read-only), the size to try, decoded to a square | the size order, the crop |
 //! | `startpins` | the Start panel's own pinned apps file and its first seeding from the taskbar's pins | all of it |
+//! | `startblocks` | the Start panel's other layout: the groups of the pins and what a drop does to them, the category of an app, the measures of the cards, the arrow keys | all of it |
 //! | `startdrag` | drag and drop in the Start panel: click or drag from the distance moved, which drop slot / the dock's island / elsewhere a point is over, what each kind of item may be dropped on, the order of the pins after a drop, the slide of the tiles that make room, an app's shortcut in the Start menu's folders and the copy a drag carries, an app as a pin of the dock | all of it |
 //! | `appmenu` | the app menu (right click on an icon): the jump-list sections, the fixed rows (name, pin / unpin, close), the keyboard's walk through them, the height | all of it |
 //! | `preview` | the hover previews: dwell / swap / grace timing of a pointer on running apps' icons, where a pop-up above an icon goes, the cards' grid | all of it |
@@ -118,6 +119,7 @@ pub mod recents;
 pub mod power;
 pub mod resample;
 pub mod startapps;
+pub mod startblocks;
 pub mod startdrag;
 pub mod startkeys;
 pub mod startlist;
@@ -138,6 +140,9 @@ pub mod tray_order;
 pub mod tray_strip;
 pub mod tray_tip;
 pub mod triggers;
+pub mod meters;
+pub mod wallcolor;
+pub mod widget;
 pub mod winmove;
 pub mod winops;
 pub mod zoomwatch;

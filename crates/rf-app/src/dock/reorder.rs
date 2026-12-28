@@ -49,6 +49,8 @@ pub enum Kind {
     Running { can_pin: bool },
     /// The separator and the places.
     Fixed,
+    /// A widget: it goes anywhere after Start, and the others are counted without it.
+    Widget,
 }
 
 pub fn kinds(items: &[DockItem]) -> Vec<Kind> {
@@ -57,15 +59,22 @@ pub fn kinds(items: &[DockItem]) -> Vec<Kind> {
         .map(|i| match i {
             DockItem::App(a) if a.pinned => Kind::Pinned,
             DockItem::App(a) => Kind::Running { can_pin: a.launch.is_some() },
+            DockItem::Widget { .. } => Kind::Widget,
             _ => Kind::Fixed,
         })
         .collect()
 }
 
-/// How many pinned apps stand first, how many fixed items (the divider between pinned and running apps, Settings › Dock) stand after
+/// How many fixed items stand before the apps (the Start icon of the capsule).
+pub fn head(kinds: &[Kind]) -> usize {
+    kinds.iter().take_while(|k| **k == Kind::Fixed).count()
+}
+
+/// How many pinned apps stand first (after the [`head`]), how many fixed items (the divider between pinned and running apps, Settings › Dock) stand after
 /// them, and how many running ones follow. The divider is a slot of its own: counting the running apps from right behind the pinned
 /// ones found none while it was shown, and no running app could be picked up (issue 3277).
 fn counts(kinds: &[Kind]) -> (usize, usize, usize) {
+    let kinds = &kinds[head(kinds)..];
     let pinned = kinds.iter().take_while(|k| **k == Kind::Pinned).count();
     let gap = if pinned > 0 { kinds[pinned..].iter().take_while(|k| **k == Kind::Fixed).count().min(1) } else { 0 };
     let running = kinds[pinned + gap..].iter().take_while(|k| matches!(k, Kind::Running { .. })).count();
@@ -74,11 +83,26 @@ fn counts(kinds: &[Kind]) -> (usize, usize, usize) {
 
 /// The slots (first, last, both included) the item `ix` may be carried to; `None` for an item that cannot be picked up.
 pub fn range(kinds: &[Kind], ix: usize) -> Option<(usize, usize)> {
+    if *kinds.get(ix)? == Kind::Widget {
+        return Some((usize::from(kinds[0] == Kind::Fixed), kinds.len() - 1));
+    }
+    let (others, slots) = without_widgets(kinds);
+    let (lo, hi) = range_of(&others, slots.iter().position(|s| *s == ix)?)?;
+    Some((slots[lo], slots[hi]))
+}
+
+/// The items that are no widgets, and the slot of each.
+fn without_widgets(kinds: &[Kind]) -> (Vec<Kind>, Vec<usize>) {
+    kinds.iter().enumerate().filter(|(_, k)| **k != Kind::Widget).map(|(i, k)| (*k, i)).unzip()
+}
+
+fn range_of(kinds: &[Kind], ix: usize) -> Option<(usize, usize)> {
     let (np, gap, nr) = counts(kinds);
-    let first = np + gap;
+    let start = head(kinds);
+    let (np, first) = (start + np, start + np + gap);
     match kinds.get(ix)? {
-        Kind::Pinned if ix < np => Some((0, np - 1)),
-        Kind::Running { can_pin } if ix >= first && ix < first + nr => Some((if *can_pin { 0 } else { first }, first + nr - 1)),
+        Kind::Pinned if ix < np => Some((start, np - 1)),
+        Kind::Running { can_pin } if ix >= first && ix < first + nr => Some((if *can_pin { start } else { first }, first + nr - 1)),
         _ => None,
     }
 }
@@ -112,24 +136,39 @@ pub enum Landing {
     MoveRunning { from: usize, to: usize },
     /// A running app dropped among the pinned ones: pinned at index `at`.
     Pin { from: usize, at: usize },
+    /// Only where the widgets stand among the others.
+    Widgets,
 }
 
-/// What dropping item `from` at slot `to` does. `outside`: the pointer is well outside the dock, which cancels.
+/// What dropping item `from` at slot `to` does, told in places counted from the first item after the [`head`]. `outside`: the pointer is well outside the dock, which cancels.
 pub fn drop_result(kinds: &[Kind], from: usize, to: usize, outside: bool) -> Landing {
-    if outside || from == to {
+    if outside || from == to || !range(kinds, from).is_some_and(|(lo, hi)| (lo..=hi).contains(&to)) {
         return Landing::Nothing;
     }
-    let Some((lo, hi)) = range(kinds, from) else { return Landing::Nothing };
+    if kinds[from] == Kind::Widget {
+        return Landing::Widgets;
+    }
+    // (the places are counted without the widgets: an app carried over nothing but one stays where it was among the apps)
+    let others = |order: &[usize]| order.iter().filter(|&&i| kinds[i] != Kind::Widget).position(|&i| i == from).unwrap_or(0);
+    let (was, now) = (others(&(0..kinds.len()).collect::<Vec<_>>()), others(&order_after(kinds.len(), from, to)));
+    if was == now { Landing::Widgets } else { drop_among(&without_widgets(kinds).0, was, now) }
+}
+
+fn drop_among(kinds: &[Kind], from: usize, to: usize) -> Landing {
+    let Some((lo, hi)) = range_of(kinds, from) else { return Landing::Nothing };
     if to < lo || to > hi {
         return Landing::Nothing;
     }
     let (np, gap, _) = counts(kinds);
-    match kinds[from] {
+    let start = head(kinds);
+    let kind = kinds[from];
+    let (from, to) = (from - start, to - start);
+    match kind {
         Kind::Pinned => Landing::MovePinned { from, to },
         Kind::Running { .. } if to < np => Landing::Pin { from, at: to },
         // (dropped on the divider's own slot: it stays a running app, the first of them)
         Kind::Running { .. } => Landing::MoveRunning { from, to: to.max(np + gap) },
-        Kind::Fixed => Landing::Nothing,
+        Kind::Fixed | Kind::Widget => Landing::Nothing,
     }
 }
 
@@ -202,7 +241,7 @@ pub fn is_outside(y: f32, glass_top: f32, glass_bottom: f32) -> bool {
 /// captured meanwhile, so the dock may never have been told that it left, and the icons would stay grown around a pointer that is gone.
 /// A wrong "off" costs nothing: the next move over the dock brings the bell back.
 pub fn off_island(x: f32, y: f32, glass: [f32; 4]) -> bool {
-    x < glass[0] || x > glass[0] + glass[2] || y < glass[1] - rf_win::dock::layout::HEADROOM || y > glass[1] + glass[3]
+    x < glass[0] || x > glass[0] + glass[2] || y < glass[1] - rf_win::dock::layout::headroom() || y > glass[1] + glass[3]
 }
 
 /// The right button that puts an icon back is not a request for a menu or for Task Manager. Its release comes to two handlers, the
@@ -398,12 +437,55 @@ impl Drag {
     }
 
     fn pointer_base(&self, slots: &[(f32, f32)]) -> f32 {
-        follow_x(self.pointer_x, self.grab, slots[self.range.0].0, slots[self.range.1].0)
+        let last = slots[self.range.1];
+        let hi = if self.has_widgets() { last.0 + last.1 - slots[self.ix].1 } else { last.0 };
+        follow_x(self.pointer_x, self.grab, slots[self.range.0].0, hi)
+    }
+
+    fn has_widgets(&self) -> bool {
+        self.kinds.contains(&Kind::Widget)
+    }
+
+    /// Where the slots are in the order of the moment. Among icons a slot keeps its size and place whichever icon is in it; a widget
+    /// takes its own width along, so the slots after it move.
+    pub fn laid(&self, slots: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        if !self.has_widgets() || slots.len() != self.order.len() {
+            return slots.to_vec();
+        }
+        let mut others = slots.iter().zip(&self.kinds).filter(|(_, k)| **k != Kind::Widget).map(|(s, _)| s.1);
+        let mut x = slots[0].0;
+        self.order
+            .iter()
+            .enumerate()
+            .map(|(slot, &item)| {
+                let w = if self.kinds[item] == Kind::Widget { slots[item].1 } else { others.next().unwrap_or(0.0) };
+                let here = (x, w);
+                x += w + slots.get(slot + 1).map_or(0.0, |next| next.0 - slots[slot].0 - slots[slot].1);
+                here
+            })
+            .collect()
+    }
+
+    /// The slot the item in the hand takes with its centre at `center`, in a row with items of different widths: it goes past a
+    /// neighbour when its centre is past the middle between its two places beside that neighbour. (That does not depend on where it is
+    /// now, so it cannot swing between two slots.)
+    fn slot_at(&self, center: f32, slots: &[(f32, f32)]) -> usize {
+        let own = slots[self.ix].1;
+        let mut x = slots[0].0;
+        let mut passed = 0;
+        for (i, &(sx, w)) in slots.iter().enumerate().filter(|(i, _)| *i != self.ix) {
+            let gap = slots.get(i + 1).map_or_else(|| sx - slots[i.max(1) - 1].0 - slots[i.max(1) - 1].1, |next| next.0 - sx - w);
+            if center > x + (own + w + gap) / 2.0 {
+                passed += 1;
+            }
+            x += w + gap;
+        }
+        passed.clamp(self.range.0, self.range.1)
     }
 
     /// Where item `item` is drawn: its slot, and the rest of its slide into it. (Not for the item in the hand: `held_x`.)
     pub fn item_x(&self, item: usize, slots: &[(f32, f32)], now: u64) -> f32 {
-        slots[self.slot_of(item)].0 + self.slides[item].offset(now, self.dur)
+        self.laid(slots)[self.slot_of(item)].0 + self.slides[item].offset(now, self.dur)
     }
 
     /// Whether anything is still sliding at `now`.
@@ -429,16 +511,18 @@ impl Drag {
             // over the boundary the target would flip on every move)
             let held_center = self.pointer_base(slots) + slots[self.ix].1 / 2.0;
             let centers: Vec<f32> = slots.iter().map(|&(sx, w)| sx + w / 2.0).collect();
-            nearest(&centers, self.range.0, self.range.1, held_center)
+            if self.has_widgets() { self.slot_at(held_center, slots) } else { nearest(&centers, self.range.0, self.range.1, held_center) }
         };
         let mut changed = false;
         if target != self.target() {
             let next = order_after(self.order.len(), self.ix, target);
+            let old = self.laid(slots);
+            let new = Drag { order: next.clone(), ..self.clone() }.laid(slots);
             for (slot, &item) in next.iter().enumerate() {
                 let before = self.slot_of(item);
                 if before != slot && item != self.ix {
                     let off = self.slides[item].offset(now, self.dur);
-                    self.slides[item] = Slide { from: slide_from(slots[before].0, off, slots[slot].0), t0: now, bounce: self.bounce };
+                    self.slides[item] = Slide { from: slide_from(old[before].0, off, new[slot].0), t0: now, bounce: self.bounce };
                 }
             }
             self.order = next;
@@ -459,11 +543,12 @@ impl Drag {
         let held = self.held_x(slots, now);
         let drop = if commit { drop_result(&self.kinds, self.ix, self.target(), self.outside) } else { Landing::Nothing };
         let order: Vec<usize> = if drop == Landing::Nothing { (0..n).collect() } else { self.order.clone() };
+        let laid = if drop == Landing::Nothing { slots.to_vec() } else { self.laid(slots) };
         let slides = (0..n)
             .map(|slot| {
                 let item = order[slot];
                 let at = if item == self.ix { held } else { self.item_x(item, slots, now) };
-                Slide { from: slide_from(at, 0.0, slots[slot].0), t0: now, bounce: self.bounce }
+                Slide { from: slide_from(at, 0.0, laid[slot].0), t0: now, bounce: self.bounce }
             })
             .collect();
         Finished { drop, order, slides, dur: self.dur }
@@ -485,6 +570,17 @@ mod tests {
     }
 
     const NOW: u64 = 1_000;
+
+    #[test]
+    fn the_start_icon_in_front_never_moves_and_is_not_counted() {
+        let (p, r, f) = (Kind::Pinned, Kind::Running { can_pin: true }, Kind::Fixed);
+        let kinds = [f, p, p, r, f, f];
+        assert_eq!((range(&kinds, 0), range(&kinds, 1), range(&kinds, 3)), (None, Some((1, 2)), Some((1, 3))));
+        assert_eq!(drop_result(&kinds, 1, 2, false), Landing::MovePinned { from: 0, to: 1 });
+        assert_eq!(drop_result(&kinds, 3, 1, false), Landing::Pin { from: 2, at: 0 });
+        assert_eq!(drop_result(&kinds, 2, 0, false), Landing::Nothing, "not in front of Start");
+        assert_eq!(drop_result(&kinds[1..], 0, 1, false), Landing::MovePinned { from: 0, to: 1 }, "without it: as before");
+    }
 
     #[test]
     fn a_press_is_a_click_until_it_moves_more_than_a_few_pixels_sideways() {
@@ -1031,5 +1127,53 @@ mod tests {
         let mut d = Drag::begin(row(true), 1, 80.0, &s, SLIDE_MS, 0.0).unwrap();
         d.moved(84.0, 50.0, glass(), &s, NOW);
         assert_eq!(d.finish(true, &s, NOW).drop, Landing::Nothing);
+    }
+
+    /// Start, two pinned apps with a widget between them, a running app, a widget, the separator and a place.
+    fn widget_row() -> (Vec<Kind>, Vec<(f32, f32)>) {
+        let kinds = vec![Kind::Fixed, Kind::Pinned, Kind::Widget, Kind::Pinned, Kind::Running { can_pin: true }, Kind::Widget, Kind::Fixed, Kind::Fixed];
+        let mut x = 12.0;
+        let slots = [44.0, 44.0, 200.0, 44.0, 44.0, 100.0, 1.0, 44.0].map(|w| { let s = (x, w); x += w + 10.0; s }).to_vec();
+        (kinds, slots)
+    }
+
+    #[test]
+    fn widgets_go_anywhere_after_start_and_the_apps_are_counted_without_them() {
+        let (k, _) = widget_row();
+        assert_eq!((range(&k, 2), range(&k, 5), range(&k, 1), range(&k, 4), range(&k, 0)), (Some((1, 7)), Some((1, 7)), Some((1, 3)), Some((1, 4)), None));
+        assert_eq!(drop_result(&k, 2, 7, false), Landing::Widgets);
+        assert_eq!(drop_result(&k, 2, 0, false), Landing::Nothing, "not in front of Start");
+        assert_eq!(drop_result(&k, 1, 2, false), Landing::Widgets, "an app over a widget alone");
+        assert_eq!(drop_result(&k, 1, 3, false), Landing::MovePinned { from: 0, to: 1 });
+        assert_eq!(drop_result(&k, 4, 1, false), Landing::Pin { from: 2, at: 0 });
+        assert_eq!(drop_result(&k, 4, 2, false), Landing::Pin { from: 2, at: 1 }, "between the widget and the first app");
+    }
+
+    #[test]
+    fn a_wide_widget_takes_its_width_along_and_nothing_overlaps_or_jumps() {
+        let (kinds, slots) = widget_row();
+        let end = slots[7].0 + slots[7].1;
+        for ix in [1usize, 2, 3, 4, 5] {
+            for x in (0..700).step_by(7) {
+                let mut d = Drag::begin(kinds.clone(), ix, slots[ix].0 + 5.0, &slots, SLIDE_MS, 0.0).unwrap();
+                d.moved(x as f32, 30.0, [0.0, 0.0, 700.0, 72.0], &slots, NOW);
+                let laid = d.laid(&slots);
+                assert!((laid[7].0 + laid[7].1 - end).abs() < 0.01, "the row stays as long as it was");
+                assert!(laid.windows(2).all(|p| p[0].0 + p[0].1 < p[1].0));
+                let at = d.target();
+                d.moved(x as f32, 30.0, [0.0, 0.0, 700.0, 72.0], &slots, NOW + 1);
+                assert_eq!(d.target(), at, "the same pointer, the same slot");
+                // at the moment of the change every other icon is drawn where it was
+                for i in (0..8).filter(|i| *i != ix) {
+                    assert!((Drag { slides: d.slides.clone(), ..d.clone() }.item_x(i, &slots, NOW) - slots[i].0).abs() < 0.01);
+                }
+            }
+        }
+        // the ends can be reached
+        let mut d = Drag::begin(kinds.clone(), 2, slots[2].0 + 5.0, &slots, 0, 0.0).unwrap();
+        d.moved(5000.0, 30.0, [0.0, 0.0, 700.0, 72.0], &slots, NOW);
+        assert_eq!(d.target(), 7);
+        d.moved(-500.0, 30.0, [0.0, 0.0, 700.0, 72.0], &slots, NOW);
+        assert_eq!(d.target(), 1);
     }
 }

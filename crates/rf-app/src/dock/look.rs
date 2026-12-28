@@ -37,12 +37,14 @@ impl Tint {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub mix: f32,
+    /// The colour the user chose for the solid background of this island (`on_fill`); `None`: the look's own.
+    pub fill: Option<u32>,
 }
 
 impl Palette {
     /// A palette at rest in the dark look (`true`) or the light one.
     pub fn of(dark: bool) -> Palette {
-        Palette { mix: if dark { 0.0 } else { 1.0 } }
+        Palette { mix: if dark { 0.0 } else { 1.0 }, fill: None }
     }
 
     fn pick(self, f: impl Fn(bool) -> Tint) -> Tint {
@@ -50,7 +52,17 @@ impl Palette {
     }
 
     pub fn fallback_fill(self) -> Tint {
-        self.pick(fallback_fill)
+        let own = self.pick(fallback_fill);
+        self.fill.map_or(own, |rgb| Tint::new(rgb, own.alpha))
+    }
+
+    /// This palette on the user's colour for the solid background, when the island paints one: the text, the marks and the symbols are
+    /// the dark look's on a dark colour and the light look's on a light one, whatever the theme is, so they can always be read.
+    pub fn on_fill(self, solid: bool, tray: bool) -> Palette {
+        match fill(tray).filter(|_| solid && plain()) {
+            Some(rgb) => Palette { mix: if is_light(rgb) { 1.0 } else { 0.0 }, fill: Some(rgb) },
+            None => self,
+        }
     }
 
     pub fn text(self) -> Tint {
@@ -168,6 +180,40 @@ pub fn text_color() -> Option<u32> {
 
 pub fn set_text_color(c: Option<u32>) {
     TEXT_COLOR.store(c.map_or(TEXT_UNSET, |c| c & 0xFF_FFFF), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Settings > Dock > the solid background's colour: the dock's and the right island's.
+static FILLS: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(TEXT_UNSET), std::sync::atomic::AtomicU32::new(TEXT_UNSET)];
+
+pub fn set_fills(c: [Option<u32>; 2]) {
+    for (to, c) in FILLS.iter().zip(c) {
+        to.store(c.map_or(TEXT_UNSET, |c| c & 0xFF_FFFF), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The wallpaper's colours, which stand before the chosen ones (`wallfill.rs`).
+static WALL_FILLS: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(TEXT_UNSET), std::sync::atomic::AtomicU32::new(TEXT_UNSET)];
+
+/// True when they are others than before.
+pub fn set_wall_fills(c: Option<[u32; 2]>) -> bool {
+    let c = c.map_or([TEXT_UNSET; 2], |c| c.map(|c| c & 0xFF_FFFF));
+    let old = [0, 1].map(|i| WALL_FILLS[i].swap(c[i], std::sync::atomic::Ordering::Relaxed));
+    old != c
+}
+
+fn fill(tray: bool) -> Option<u32> {
+    let of = |from: &[std::sync::atomic::AtomicU32; 2]| from[usize::from(tray)].load(std::sync::atomic::Ordering::Relaxed);
+    let v = Some(of(&WALL_FILLS)).filter(|v| *v != TEXT_UNSET).unwrap_or_else(|| of(&FILLS));
+    (v != TEXT_UNSET).then_some(v)
+}
+
+/// Whether dark text reads better on this colour than white: the one with the greater contrast (WCAG's relative luminance).
+fn is_light(rgb: u32) -> bool {
+    let part = |shift: u32| {
+        let c = ((rgb >> shift) & 0xFF) as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) > 0.179
 }
 
 /// The chosen text colour, fully opaque, or the look's own. Both the text and the secondary text take it: the user asked for the
@@ -446,7 +492,7 @@ mod tests {
         assert_eq!(Palette::of(false).text(), text(false));
         assert_eq!(Palette::of(true).fallback_fill(), fallback_fill(true));
         assert_eq!(Palette::of(false).running_dot(true), running_dot(false, true));
-        let mid = Palette { mix: 0.5 }.text();
+        let mid = Palette { mix: 0.5, fill: None }.text();
         let (d, l) = (text(true), text(false));
         assert!(mid.rgb > l.rgb && mid.rgb < d.rgb, "between the dark text colour and the light one: {:06x}", mid.rgb);
         assert!(mid.alpha > l.alpha.min(d.alpha) - 1e-6 && mid.alpha < d.alpha.max(l.alpha) + 1e-6);
@@ -477,5 +523,16 @@ mod tests {
         assert_eq!(Env::read_sized(1.0, 1.4).unit(), 1.4);
         assert!((Env::read_sized(1.5, 0.85).unit() - 1.275).abs() < 1e-6);
         assert_eq!(Env::read_sized(1.0, f32::NAN).size, 1.0, "a broken size reads as the default");
+    }
+
+    #[test]
+    fn the_text_on_a_chosen_background_can_always_be_read() {
+        for (rgb, light) in [(0x000000, false), (0x1C1C1E, false), (0x0078D4, true), (0x7A1020, false), (0xFFCC00, true), (0xFFFFFF, true)] {
+            assert_eq!(is_light(rgb), light, "{rgb:06X}");
+        }
+        // (glass, or no colour of its own: the palette is the look's)
+        assert_eq!(Palette::of(true).on_fill(false, false), Palette::of(true));
+        let chosen = Palette { fill: Some(0x102030), ..Palette::of(true) };
+        assert_eq!((chosen.fallback_fill().rgb, chosen.fallback_fill().alpha), (0x102030, fallback_fill(true).alpha));
     }
 }

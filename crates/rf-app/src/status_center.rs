@@ -890,7 +890,7 @@ fn start_tracked(
                 cx.notify();
             });
             for (items, held, reply) in helds {
-                let Some(w) = cx.update(|cx| asking_window(cx).or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied())) else {
+                let Some(w) = cx.update(|cx| asking_window(cx).or_else(|| cx.active_window()).or_else(|| crate::workspace::any_window(cx))) else {
                     let _ = reply.send(false);
                     continue;
                 };
@@ -906,7 +906,7 @@ fn start_tracked(
             }
             for (folder, need, free, reply) in full {
                 // (no window to ask in: the dropped reply cancels)
-                let Some(w) = cx.update(|cx| asking_window(cx).or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied())) else { continue };
+                let Some(w) = cx.update(|cx| asking_window(cx).or_else(|| cx.active_window()).or_else(|| crate::workspace::any_window(cx))) else { continue };
                 cx.spawn(async move |cx| {
                     let _ = reply.send(crate::ops::ask_no_room(folder, need, free, w, cx).await);
                 })
@@ -1034,7 +1034,7 @@ fn paste_prompt_window(origin: AnyWindowHandle, cx: &App) -> Option<AnyWindowHan
     if cx.windows().iter().any(|w| w.window_id() == origin.window_id()) {
         return Some(origin);
     }
-    crate::workspace::browser_windows(cx).first().copied().or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied())
+    crate::workspace::browser_windows(cx).first().copied().or_else(|| cx.active_window()).or_else(|| crate::workspace::any_window(cx))
 }
 
 /// Pastes the clipboard's VIRTUAL files into `dest`: files that exist only in the program that copied them, which hands their bytes
@@ -1618,7 +1618,7 @@ pub fn offer_resume(cx: &mut App) {
         let list = found.await;
         let Some(job) = list.into_iter().next() else { return };
         cx.update(|cx| {
-            let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+            let Some(w) = cx.active_window().or_else(|| crate::workspace::any_window(cx)) else { return };
             let _ = w.update(cx, |_, window, cx| ask_resume(job, window, cx));
         });
     })

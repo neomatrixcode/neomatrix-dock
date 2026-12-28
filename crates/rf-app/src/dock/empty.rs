@@ -169,8 +169,14 @@ pub fn middle_icon_boxes<'a>(
         .iter()
         .zip(&pic.items)
         .enumerate()
-        .filter(|(_, (s, _))| **s == rf_win::dock::hover::Slot::Icon)
-        .map(move |(ix, (_, &(x, w)))| IconBox { ix, icon: [x, bottom - w, w, w], mark: [x, bottom, w, mark_drop] })
+        .filter_map(move |(ix, (s, &(x, w)))| match s {
+            rf_win::dock::hover::Slot::Icon => Some(IconBox { ix, icon: [x, bottom - w, w, w], mark: [x, bottom, w, mark_drop] }),
+            rf_win::dock::hover::Slot::Separator => None,
+            rf_win::dock::hover::Slot::Wide { .. } => {
+                let icon = plan::widget_box(pic.glass, x, w);
+                Some(IconBox { ix, icon, mark: [x, icon[1] + icon[3], w, 0.0] })
+            }
+        })
 }
 
 /// The boxes of the task buttons of the One bar with window titles: each `w` wide and `TASK_BTN_H` high, centred in the glass.

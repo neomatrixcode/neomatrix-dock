@@ -432,6 +432,46 @@ pub enum DockSearch {
     Hidden,
 }
 
+/// What a press on the Start icon of the Dock's capsule opens (`Settings::dock_capsule`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartOpens {
+    /// Windows' own Start menu, with its tiles.
+    #[default]
+    Windows,
+    /// The Dock's Start panel.
+    Ours,
+    /// The menu of system tools (Win+X).
+    Tools,
+    Nothing,
+}
+
+impl StartOpens {
+    pub const ALL: [StartOpens; 4] = [StartOpens::Windows, StartOpens::Ours, StartOpens::Tools, StartOpens::Nothing];
+}
+
+/// How the Dock's Start panel is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartLayout {
+    /// A grid of pinned apps with the recent documents under it.
+    #[default]
+    Classic,
+    /// Named groups of pinned apps, the categories beside them and a bar of buttons at the left.
+    Blocks,
+}
+
+/// Where the "groups and blocks" Start panel opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartPlace {
+    /// Beside the capsule's Start icon.
+    #[default]
+    Icon,
+    /// In the middle of the Dock's edge.
+    Middle,
+}
+
 /// The task buttons' title size in the One bar unless the user chose another (`Settings::dock_window_title_size`).
 pub const DOCK_WINDOW_TITLE_SIZE: u8 = 12;
 
@@ -441,16 +481,111 @@ pub const DOCK_WINDOW_TITLE_SIZE: u8 = 12;
 pub enum DockPosition {
     #[default]
     Bottom,
+    Top,
+    Left,
     Right,
 }
 
 impl DockPosition {
+    pub const ALL: [DockPosition; 4] = [DockPosition::Bottom, DockPosition::Top, DockPosition::Left, DockPosition::Right];
+
+    /// The dock runs from top to bottom.
+    pub fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
     pub fn edge(self) -> rf_win::dock::layout::DockEdge {
         match self {
             Self::Bottom => rf_win::dock::layout::DockEdge::Bottom,
             Self::Right => rf_win::dock::layout::DockEdge::Right,
+            Self::Top => rf_win::dock::layout::DockEdge::Top,
+            Self::Left => rf_win::dock::layout::DockEdge::Left,
         }
     }
+}
+
+/// The corner of the screen the capsule's right island stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrayCorner {
+    /// Beside the capsule, and hiding with it, as in the other bottom corner.
+    #[default]
+    BottomRight,
+    BottomLeft,
+    /// At the top it hides and comes back by itself, and what opens from it opens downward.
+    TopRight,
+    TopLeft,
+}
+
+impl TrayCorner {
+    pub const ALL: [TrayCorner; 4] = [Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
+
+    pub fn is_top(self) -> bool {
+        matches!(self, Self::TopRight | Self::TopLeft)
+    }
+
+    pub fn is_left(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::TopLeft)
+    }
+}
+
+/// How a widget of the middle island looks, or that it is not there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetLook {
+    #[default]
+    Off,
+    /// As high as the icons, in two lines (one line on the thin dock).
+    Card,
+    /// One line.
+    Compact,
+}
+
+impl WidgetLook {
+    pub const ALL: [WidgetLook; 3] = [Self::Off, Self::Card, Self::Compact];
+}
+
+/// Where the alerts beside Windows' own taskbar stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlyoutsPlace {
+    /// In the middle of the edge Windows' taskbar is at.
+    #[default]
+    Taskbar,
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+    TopCenter,
+    TopLeft,
+    TopRight,
+}
+
+impl FlyoutsPlace {
+    pub const ALL: [FlyoutsPlace; 7] =
+        [FlyoutsPlace::Taskbar, FlyoutsPlace::BottomCenter, FlyoutsPlace::BottomLeft, FlyoutsPlace::BottomRight, FlyoutsPlace::TopCenter, FlyoutsPlace::TopLeft, FlyoutsPlace::TopRight];
+
+    pub fn at_top(self) -> bool {
+        matches!(self, FlyoutsPlace::TopCenter | FlyoutsPlace::TopLeft | FlyoutsPlace::TopRight)
+    }
+
+    /// The place itself, "at the taskbar" being the top or the bottom of the screen.
+    pub fn at_edge(self, taskbar_on_top: bool) -> FlyoutsPlace {
+        match self {
+            FlyoutsPlace::Taskbar if taskbar_on_top => FlyoutsPlace::TopCenter,
+            FlyoutsPlace::Taskbar => FlyoutsPlace::BottomCenter,
+            other => other,
+        }
+    }
+}
+
+/// Which screen the alerts beside Windows' own taskbar come up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FlyoutsMonitor {
+    /// The one with the window in front.
+    #[default]
+    Active,
+    Main,
 }
 
 /// Settings -> Dock: which dock shows which running app when there is a dock on every monitor.
@@ -1350,7 +1485,8 @@ pub struct Settings {
     pub notify_long_ops: bool,
     /// A sound when a copy, move or other long operation ends (off; discussion 929, "like in TeraCopy"): Windows' own sounds.
     pub sound_long_ops: bool,
-    /// Updates (GitHub Releases) are looked for and downloaded in the background.
+    /// Updates (GitHub Releases) are looked for and downloaded in the background (off in this copy: it is built for one PC, and a
+    /// release would take its place).
     pub auto_update: bool,
     /// Which releases the updater takes: Stable by default, so a copy never moves to a test build by itself. A copy that IS a
     /// beta or a nightly build follows at least its own channel whatever this says (`UpdateChannel::effective`). Stored under
@@ -2051,6 +2187,20 @@ pub struct Settings {
     /// The dock's logo opens our own Start panel and its search field our own search (on). Off: the old behaviour, the logo sends the
     /// Windows key and the field opens the quick search window.
     pub dock_own_start: bool,
+    /// The Dock is one capsule beside Windows' own taskbar (off): the apps with a Start icon in front, none of the side islands and none
+    /// of the parts that stand in for Windows' shell.
+    pub dock_capsule: bool,
+    /// The capsule has the right island too (off): the tray icons, the clock and the bell, in place of Windows' taskbar, which is hidden.
+    pub dock_capsule_tray: bool,
+    /// The corner that island stands in.
+    pub dock_capsule_tray_corner: TrayCorner,
+    /// That island's row the other way round (off): the bell at its left end, the tray icons at its right one.
+    pub dock_capsule_tray_mirror: bool,
+    /// What the capsule's Start icon opens with the left, the middle and the right button, and what the Windows key opens meanwhile.
+    pub dock_start_left: StartOpens,
+    pub dock_start_middle: StartOpens,
+    pub dock_start_right: StartOpens,
+    pub dock_start_key: StartOpens,
     /// Optional path to a custom Start button image (PNG, SVG, ICO, JPG, WebP, BMP, GIF). Empty uses the built-in 4-square logo.
     pub dock_start_icon: String,
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
@@ -2163,6 +2313,31 @@ pub struct Settings {
     /// the window titles and the clock full white: the look draws them at 70 to 94 % white, and a theme folder's colours reach the
     /// Dock only in the One bar that follows the app's theme.
     pub dock_text_color: String,
+    /// The middle island the other way round (off): Start at the other end, the Recycle Bin and the places at Start's.
+    pub dock_reversed: bool,
+    /// The side of the middle island's icons and the gap between them, dock units: on the full dock ...
+    pub dock_icon_size: u8,
+    pub dock_icon_gap: u8,
+    /// ... and on the thin one (`None`: the gaps the thin dock has of itself).
+    pub dock_thin_icon_size: u8,
+    #[serde(default)]
+    pub dock_thin_icon_gap: Option<u8>,
+    /// The solid background's colour, `#RRGGBB` (empty: the look's own), whether the right island takes the same one, and its own.
+    pub dock_fill_color: String,
+    pub dock_fill_same: bool,
+    /// The solid background takes the colours of the desktop's picture (off).
+    pub dock_fill_wallpaper: bool,
+    pub dock_tray_fill_color: String,
+    /// The widgets among the icons of the middle island (off), where each stands there (`rf_win::dock::widget::places`), and whose
+    /// contributions the GitHub one shows.
+    pub dock_widget_music: WidgetLook,
+    pub dock_widget_clock: WidgetLook,
+    pub dock_widget_load: WidgetLook,
+    pub dock_widget_claude: WidgetLook,
+    pub dock_widget_github: WidgetLook,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dock_widget_places: Vec<String>,
+    pub dock_github_user: String,
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
@@ -2257,6 +2432,38 @@ pub struct Settings {
     pub dock_hyperisland: bool,
     /// HyperIsland also says whether Caps Lock, Num Lock or Scroll Lock is on when its key is pressed (off).
     pub dock_hyperisland_lock_keys: bool,
+    /// rustyfiles' alerts beside Windows' own taskbar, in place of Windows 10's volume box (off; only while the Dock is off, which has
+    /// its own). What each of them shows has a switch of its own.
+    pub flyouts_enabled: bool,
+    pub flyouts_volume: bool,
+    pub flyouts_media: bool,
+    pub flyouts_brightness: bool,
+    pub flyouts_airplane: bool,
+    pub flyouts_lock_keys: bool,
+    pub flyouts_insert: bool,
+    pub flyouts_place: FlyoutsPlace,
+    pub flyouts_monitor: FlyoutsMonitor,
+    /// How long an alert stays, in tenths of a second (0: each kind its own time).
+    pub flyouts_stay: u8,
+    /// How opaque the alerts' background is, percent (0: the glass as it is; 100, the default here: no glass is made at all, which on
+    /// Windows 10 copies the screen for as long as the alert stands).
+    pub flyouts_opacity: u8,
+    /// Windows' own taskbar with rounded corners, margins, in pieces, its buttons in the middle (`rf_win::taskbar_look`; off; only
+    /// while the Dock is off). Lengths in logical px.
+    pub taskbar_look: bool,
+    pub taskbar_radius: u8,
+    pub taskbar_margin_ends: u8,
+    pub taskbar_margin_edge: u8,
+    pub taskbar_margin_inner: u8,
+    pub taskbar_split: bool,
+    pub taskbar_tray_hover: bool,
+    pub taskbar_fill_maximized: bool,
+    pub taskbar_fill_switching: bool,
+    pub taskbar_center: bool,
+    /// The taskbar's background lets the desktop through, darkened by this many percent (0: as Windows has it; 1: nothing to be seen of it).
+    pub taskbar_clear: u8,
+    /// Only the notification area stays on the taskbar: Start, the search and the programs' buttons are put away (off).
+    pub taskbar_clock_only: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
@@ -2297,6 +2504,9 @@ pub struct Settings {
     /// another. The width goes by whole columns, the height by the percent (`rf_win::dock::startpage::dims`, which also holds it
     /// to what Settings offers). Read when the panel opens.
     pub dock_start_size: u8,
+    /// The Start panel's layout (classic), and where the one of groups and blocks opens. Read when the panel opens.
+    pub dock_start_layout: StartLayout,
+    pub dock_start_place: StartPlace,
     /// How big the whole dock is (small / medium / large / extra large; medium is the dock as it always was).
     pub dock_size: crate::size_pref::DockSizePref,
     /// A dock on every monitor, not only the primary one (on by default; the dock itself is opt-in). The other
@@ -2519,7 +2729,7 @@ impl Default for Settings {
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,
-            auto_update: true,
+            auto_update: false,
             beta_updates: UpdateChannel::Stable,
             dismissed_update: None,
             show_whats_new: true,
@@ -2811,6 +3021,14 @@ impl Default for Settings {
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
+            dock_capsule: false,
+            dock_capsule_tray: false,
+            dock_capsule_tray_corner: TrayCorner::BottomRight,
+            dock_capsule_tray_mirror: false,
+            dock_start_left: StartOpens::Windows,
+            dock_start_middle: StartOpens::Ours,
+            dock_start_right: StartOpens::Tools,
+            dock_start_key: StartOpens::Windows,
             dock_start_icon: String::new(),
             dock_own_control_centre: true,
             dock_monitor_brightness: true,
@@ -2848,6 +3066,22 @@ impl Default for Settings {
             dock_battery_block: false,
             dock_labels: false,
             dock_text_color: String::new(),
+            dock_reversed: false,
+            dock_icon_size: 44,
+            dock_icon_gap: 10,
+            dock_thin_icon_size: 26,
+            dock_thin_icon_gap: None,
+            dock_fill_color: String::new(),
+            dock_fill_same: true,
+            dock_fill_wallpaper: false,
+            dock_tray_fill_color: String::new(),
+            dock_widget_music: WidgetLook::Off,
+            dock_widget_clock: WidgetLook::Off,
+            dock_widget_load: WidgetLook::Off,
+            dock_widget_claude: WidgetLook::Off,
+            dock_widget_github: WidgetLook::Off,
+            dock_widget_places: Vec::new(),
+            dock_github_user: String::new(),
             dock_pins_left: false,
             dock_apps_left: false,
             dock_left_centre: false,
@@ -2883,6 +3117,29 @@ impl Default for Settings {
             dock_hover_previews: true,
             dock_hyperisland: false,
             dock_hyperisland_lock_keys: false,
+            flyouts_enabled: false,
+            flyouts_volume: true,
+            flyouts_media: true,
+            flyouts_brightness: true,
+            flyouts_airplane: true,
+            flyouts_lock_keys: true,
+            flyouts_insert: true,
+            flyouts_place: FlyoutsPlace::Taskbar,
+            flyouts_monitor: FlyoutsMonitor::Active,
+            flyouts_stay: 0,
+            flyouts_opacity: 100,
+            taskbar_look: false,
+            taskbar_radius: 10,
+            taskbar_margin_ends: 0,
+            taskbar_margin_edge: 0,
+            taskbar_margin_inner: 0,
+            taskbar_split: false,
+            taskbar_tray_hover: false,
+            taskbar_fill_maximized: true,
+            taskbar_fill_switching: true,
+            taskbar_center: false,
+            taskbar_clear: 0,
+            taskbar_clock_only: false,
             dock_preview_middle_close: false,
             dock_app_menu: true,
             dock_gap_menu: false,
@@ -2898,6 +3155,8 @@ impl Default for Settings {
             // on: the Start panel grows out of the island; the switch on the Dock page turns it off
             dock_start_grow: true,
             dock_start_size: 100,
+            dock_start_layout: StartLayout::Classic,
+            dock_start_place: StartPlace::Icon,
             dock_size: Default::default(),
             dock_all_monitors: true,
             dock_apps_where: DockAppsWhere::All,
@@ -2981,11 +3240,11 @@ pub static WINDOWS_PLACEHOLDER_ICONS: AtomicU8 = AtomicU8::new(0);
 pub static SOLID_CLEARTYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static EXPLORER_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static COMPACT_MENUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub static DOCK_ON_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DOCK_VERTICAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The Dock stands on the screen's right edge: its islands are top, middle and bottom (the texts that name them follow).
-pub fn dock_on_right() -> bool {
-    DOCK_ON_RIGHT.load(Ordering::Relaxed)
+pub fn dock_vertical() -> bool {
+    DOCK_VERTICAL.load(Ordering::Relaxed)
 }
 pub static COMMAND_BAR_HEIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub static TEXT_PERCENT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(100);

@@ -166,6 +166,13 @@ pub fn init_extra(_cx: &mut App) {}
 
 /// The clock's click on this monitor's dock: opens the calendar there, closes it when it is the open one there.
 pub fn toggle_calendar_on(mon: MonId, cx: &mut App) {
+    host_global(cx).beside_next = None;
+    toggle_made(CALENDAR, mon, cx);
+}
+
+/// The same for the clock widget among the icons: the calendar stands at `at` along the dock (screen px).
+pub fn toggle_calendar_beside(mon: MonId, at: Option<f32>, cx: &mut App) {
+    host_global(cx).beside_next = at;
     toggle_made(CALENDAR, mon, cx);
 }
 
@@ -212,6 +219,7 @@ pub(super) fn toggle_made(id: PanelId, mon: MonId, cx: &mut App) {
     let clicked = Instant::now();
     {
         let p = host_global(cx);
+        p.beside_next = p.beside_next.filter(|_| id == CALENDAR);
         p.clicked_at = Some(clicked);
         p.made_for_click = false;
     }

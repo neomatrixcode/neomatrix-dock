@@ -220,6 +220,49 @@ fn keep_player(p: Option<Player>) {
     *PLAYER.lock().unwrap_or_else(|e| e.into_inner()) = p;
 }
 
+/// What the alerts beside Windows' own taskbar show, each with its own switch (ModernFlyouts' modules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parts {
+    pub volume: bool,
+    pub media: bool,
+    pub brightness: bool,
+    pub airplane: bool,
+    pub lock_keys: bool,
+    pub insert: bool,
+}
+
+impl Parts {
+    pub fn of(s: &crate::settings::Settings) -> Parts {
+        Parts { volume: s.flyouts_volume, media: s.flyouts_media, brightness: s.flyouts_brightness, airplane: s.flyouts_airplane, lock_keys: s.flyouts_lock_keys, insert: s.flyouts_insert }
+    }
+}
+
+/// The parts of the alerts beside Windows' taskbar; `None` while HyperIsland is the Dock's (read by the sources' threads).
+static SOLO: std::sync::RwLock<Option<Parts>> = std::sync::RwLock::new(None);
+
+/// The settings were read, or the alerts beside Windows' taskbar ended (`None`).
+pub fn set_solo_parts(parts: Option<Parts>) {
+    *SOLO.write().unwrap_or_else(|e| e.into_inner()) = parts;
+}
+
+fn solo() -> Option<Parts> {
+    *SOLO.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whose bar answers the volume and brightness keys: beside Windows' taskbar its own box is put away (`rf_win::flyouts`), so nobody's.
+fn bar_owner() -> Shell {
+    if solo().is_some() { Shell::Nobody } else { shell_now() }
+}
+
+/// Whether the key `key` is shown, the Dock's switch being `dock`. Insert is only for the alerts beside Windows' taskbar. Pure.
+pub fn shows_lock(key: LockKey, solo: Option<Parts>, dock: bool) -> bool {
+    match (key, solo) {
+        (LockKey::Insert, s) => s.is_some_and(|p| p.insert),
+        (_, Some(p)) => p.lock_keys,
+        (_, None) => dock,
+    }
+}
+
 /// Whether the lock keys are shown (their switch), read by the watch's thread.
 static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 
@@ -234,7 +277,7 @@ const LOCK_LOOKS_MS: [u64; 2] = [40, 120];
 /// Reads the lock a moment after its key and tells it; a second look corrects the first if the lock flipped late. Its own thread:
 /// the watch's must not sleep.
 fn tell_lock(vk: u16, tx: UnboundedSender<Event>) {
-    let Some(key) = LockKey::of(vk) else { return };
+    let Some(key) = LockKey::of(vk).filter(|k| shows_lock(*k, solo(), LOCK_KEYS.load(Ordering::Relaxed))) else { return };
     let spawned = std::thread::Builder::new().name("rf-hyperlock".into()).spawn(move || {
         let mut told = None;
         for wait in LOCK_LOOKS_MS {
@@ -365,6 +408,7 @@ pub struct Sources {
     _watch: Subscription,
     _power: Subscription,
     _bluetooth: Subscription,
+    _airplane: Option<Subscription>,
     media: media::Media,
     _pump: Task<()>,
 }
@@ -395,9 +439,10 @@ pub fn push(a: Activity, cx: &mut App) {
 pub fn start(cx: &mut App) -> Sources {
     // A slow frame must not leave a backlog of notices or delay the other sources.
     let (mut post, mut notices) = futures::channel::mpsc::channel(4);
-    let server = pipe::serve(move |request| {
+    // (add-ons' notices are the Dock's; so is a file operation's progress, which the window beside these alerts shows itself)
+    let server = if solo().is_none() { pipe::serve(move |request| {
         let _ = post.try_send(request);
-    });
+    }) } else { None };
     let notices = cx.spawn(async move |cx| {
         while let Some(request) = notices.next().await {
             cx.update(|cx| super::refresh_with_notice(Some(request), cx));
@@ -416,7 +461,7 @@ pub fn start(cx: &mut App) -> Sources {
         let changed = prev.is_some_and(|p| p != now);
         *prev = Some(now);
         let change = last_change(clock_ms());
-        if changed && change.is_some_and(|c| volume_alert(Some(c), shell_now())) {
+        if changed && change.is_some_and(|c| volume_alert(Some(c), bar_owner())) && solo().is_none_or(|p| p.volume) {
             let _ = audio_tx.unbounded_send(Event::Push(Activity::Volume { level: snap.volume, muted: snap.muted }));
         }
     });
@@ -457,13 +502,21 @@ pub fn start(cx: &mut App) -> Sources {
             let _ = media_tx.unbounded_send(Event::Cover);
         }
         let mut prev = last_track.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_key(), clock_ms())) {
+        if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_key(), clock_ms())).filter(|_| solo().is_none_or(|p| p.media)) {
             let _ = media_tx.unbounded_send(Event::Push(a));
         }
         *prev = Some((now.title.clone(), now.artist.clone(), now.playing));
         // (after the news: a pause from the island's own button notes no key and is no news, yet the symbol has to follow it, and
         // the buttons the player allows may have changed)
         let _ = media_tx.unbounded_send(Event::Refresh(music_of(now)));
+    });
+    let airplane_tx = tx.clone();
+    let airplane = solo().map(|_| {
+        rf_win::flyouts::airplane(move |on| {
+            if solo().is_some_and(|p| p.airplane) {
+                let _ = airplane_tx.unbounded_send(Event::Push(Activity::Airplane { on }));
+            }
+        })
     });
     let watch_tx = tx;
     // (Windows sends the panel's brightness once when the watch registers, and again with the same value at times: only a real change
@@ -472,13 +525,11 @@ pub fn start(cx: &mut App) -> Sources {
     let watch = hyperwatch::start(move |signal| match signal {
         hyperwatch::Signal::UserKey => note_key(),
         hyperwatch::Signal::LockKey(vk) => {
-            if LOCK_KEYS.load(Ordering::Relaxed) {
-                tell_lock(vk, watch_tx.clone());
-            }
+            tell_lock(vk, watch_tx.clone());
         }
         hyperwatch::Signal::PanelBrightness(v) => {
             let mut prev = last_brightness.lock().unwrap_or_else(|e| e.into_inner());
-            if brightness_changed(*prev, v) && brightness_alert(shell_now()) {
+            if brightness_changed(*prev, v) && brightness_alert(bar_owner()) && solo().is_none_or(|p| p.brightness) {
                 let _ = watch_tx.unbounded_send(Event::Push(Activity::Brightness { level: v as f32 / 100.0 }));
             }
             *prev = Some(v);
@@ -492,7 +543,7 @@ pub fn start(cx: &mut App) -> Sources {
     });
     // the Status Center's operations: it tells of each change (a report, a pause, the end), and once a second while one runs
     let mut transfers = TransferWatch::default();
-    let ops = cx.try_global::<crate::status_center::OpsGlobal>().map(|g| g.0.clone()).map(|ops| {
+    let ops = cx.try_global::<crate::status_center::OpsGlobal>().filter(|_| solo().is_none()).map(|g| g.0.clone()).map(|ops| {
         cx.observe(&ops, move |ops, cx| {
             let o = ops.read(cx);
             let events = transfer_news(&mut transfers, o.newest_running(), |id| o.summary(id).map(|s| s.1), clock_ms());
@@ -501,7 +552,7 @@ pub fn start(cx: &mut App) -> Sources {
             }
         })
     });
-    Sources { _pipe: server, _notices: notices, _ops: ops, _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, media: media_watch, _pump: pump }
+    Sources { _pipe: server, _notices: notices, _ops: ops, _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, _airplane: airplane, media: media_watch, _pump: pump }
 }
 
 #[cfg(test)]
@@ -630,6 +681,18 @@ mod tests {
         assert!(volume_alert(Some(UserChange::Key), Shell::Nobody));
         assert!(volume_alert(Some(UserChange::Dock), Shell::Explorer));
         assert!(!volume_alert(None, Shell::Nobody));
+    }
+
+    #[test]
+    fn each_lock_key_follows_its_own_switch() {
+        use super::{Parts, shows_lock};
+        use rf_win::dock::hyperisland::LockKey;
+        let all = Parts { volume: true, media: true, brightness: true, airplane: true, lock_keys: true, insert: true };
+        assert!(shows_lock(LockKey::Caps, None, true) && !shows_lock(LockKey::Caps, None, false), "the Dock's switch");
+        assert!(!shows_lock(LockKey::Insert, None, true), "Insert was never the Dock's");
+        assert!(shows_lock(LockKey::Insert, Some(all), false) && shows_lock(LockKey::Num, Some(all), false));
+        assert!(!shows_lock(LockKey::Insert, Some(Parts { insert: false, ..all }), true));
+        assert!(!shows_lock(LockKey::Num, Some(Parts { lock_keys: false, ..all }), true));
     }
 
     #[test]

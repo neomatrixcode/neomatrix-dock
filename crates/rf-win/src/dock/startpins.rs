@@ -6,6 +6,7 @@
 //! re-install; the name is only a cache for showing something when the app is gone. An entry whose app is not installed is kept in
 //! the file (a package can come back) and not shown.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -29,6 +30,15 @@ pub struct Pin {
     /// name are one tile, where the first of them stands. A program from before folders reads the file and shows them one by one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The group of the "groups and blocks" layout the pin is in (`startblocks.rs`); none is the first group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+impl Pin {
+    pub fn of(app: &App) -> Pin {
+        Pin { id: app.id.clone(), name: app.name.clone(), folder: None, group: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,11 +47,17 @@ pub struct PinFile {
     /// The taskbar's pins have been copied in (once: an empty list after that is the user's choice).
     pub seeded: bool,
     pub pins: Vec<Pin>,
+    /// The groups of the "groups and blocks" layout in their order (`startblocks.rs`); empty until the user makes or renames one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// The apps the user has put in a category (`startblocks::Category::key`), by their id in lower case.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cats: BTreeMap<String, String>,
 }
 
 impl Default for PinFile {
     fn default() -> Self {
-        PinFile { version: 1, seeded: false, pins: Vec::new() }
+        PinFile { version: 1, seeded: false, pins: Vec::new(), groups: Vec::new(), cats: BTreeMap::new() }
     }
 }
 
@@ -68,6 +84,8 @@ impl PinFile {
             version: obj.get("version").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
             seeded: obj.get("seeded").and_then(|x| x.as_bool()).unwrap_or(false),
             pins: dedupe(pins),
+            groups: read(obj.get("groups")),
+            cats: read(obj.get("cats")),
         })
     }
 
@@ -80,7 +98,7 @@ impl PinFile {
         if self.is_pinned(&app.id) {
             return false;
         }
-        self.pins.push(Pin { id: app.id.clone(), name: app.name.clone(), folder: None });
+        self.pins.push(Pin::of(app));
         true
     }
 
@@ -95,6 +113,11 @@ impl PinFile {
     pub fn resolve<'a>(&'a self, apps: &[App]) -> Vec<(usize, &'a Pin)> {
         self.pins.iter().filter_map(|p| apps.iter().position(|a| same_id(&a.id, &p.id)).map(|i| (i, p))).collect()
     }
+}
+
+/// A part of the file a later version may write differently: read when it can be, else as if it were not there.
+fn read<T: serde::de::DeserializeOwned + Default>(v: Option<&serde_json::Value>) -> T {
+    v.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
 fn dedupe(pins: Vec<Pin>) -> Vec<Pin> {
@@ -116,7 +139,7 @@ pub fn seed(taskbar: &[PinnedApp], apps: &[App]) -> Vec<Pin> {
         if let Some(a) = found
             && !out.iter().any(|o| same_id(&o.id, &a.id))
         {
-            out.push(Pin { id: a.id.clone(), name: a.name.clone(), folder: None });
+            out.push(Pin::of(a));
         }
         if out.len() >= SEED_MAX {
             break;
@@ -583,7 +606,8 @@ mod tests {
         let f = PinFile {
             version: 1,
             seeded: true,
-            pins: vec![Pin { id: "Microsoft.Paint_8wekyb3d8bbwe!App".into(), name: "Paint".into(), folder: None }, Pin { id: r"{6D809377}\Notepad++\notepad++.exe".into(), name: "Notepad++".into(), folder: None }, Pin { id: "isik".into(), name: "Işık Ayarları".into(), folder: None }],
+            pins: vec![Pin { id: "Microsoft.Paint_8wekyb3d8bbwe!App".into(), name: "Paint".into(), folder: None, group: None }, Pin { id: r"{6D809377}\Notepad++\notepad++.exe".into(), name: "Notepad++".into(), folder: None, group: None }, Pin { id: "isik".into(), name: "Işık Ayarları".into(), folder: None, group: None }],
+            ..PinFile::default()
         };
         assert_eq!(PinFile::parse(&f.to_json()), Some(f));
     }

@@ -26,6 +26,7 @@ impl SettingsExt for Settings {
     fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::layout::set_edge_gap(self.dock_edge_gap as f32);
+        rf_win::dock::layout::set_icon_dims(self.dock_icon_size, self.dock_icon_gap, self.dock_thin_icon_size, self.dock_thin_icon_gap);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
@@ -71,7 +72,7 @@ impl SettingsExt for Settings {
         COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
         self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
-        DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
+        DOCK_VERTICAL.store(self.dock_position.vertical(), Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);

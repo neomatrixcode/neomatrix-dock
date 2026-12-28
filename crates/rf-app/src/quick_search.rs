@@ -1105,7 +1105,7 @@ fn recycle_bin_item(q: &str, lift: &impl Fn(&Target) -> i32) -> Option<Item> {
 
 /// How well an app matches the folded query: by its display name, or a little lower by the file name of its program or a short
 /// name it is known by (`run_names.rs`).
-fn app_score(id: &str, name: &str, q: &str) -> Option<i32> {
+pub(crate) fn app_score(id: &str, name: &str, q: &str) -> Option<i32> {
     let by_file = crate::run_names::app_file_stem(id).and_then(|stem| score(&stem, q));
     let by_known = crate::run_names::known_names(id).iter().filter_map(|known| score(known, q)).max();
     score_with(name, q, true).max(by_file.max(by_known).map(|s| s - FILE_NAME_MATCH))

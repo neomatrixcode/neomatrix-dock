@@ -11,13 +11,17 @@
 //! sits where the pointer last was (so it shrinks away in place when the pointer leaves). While the pointer moves inside, the
 //! presence is 1 and the sizes follow the pointer directly.
 
-use super::hover::Slot;
-use super::layout::{DOCK_PADDING, ICON_GAP, ICON_REST, SEPARATOR_WIDTH};
+use super::hover::{Slot, fixed_width};
+use super::layout::{DOCK_PADDING, ICON_GAP, ICON_REST, icon_gap, icon_rest};
 
 /// How far the bell reaches to each side, in icon slots (an icon and the gap after it).
 pub const REACH_SLOTS: f32 = 2.5;
-/// The same in logical px.
+/// The same in logical px, for the icons and gaps nobody changed ([`reach`] for the chosen ones).
 pub const REACH: f32 = REACH_SLOTS * (ICON_REST + ICON_GAP);
+/// How far the bell reaches with the icons and gaps the user chose.
+pub fn reach() -> f32 {
+    REACH_SLOTS * (icon_rest() + icon_gap())
+}
 /// How long coming in and going out take.
 pub const FADE_MS: u32 = 160;
 /// The least gap two items are squeezed to when the dock has no more room to widen.
@@ -48,7 +52,7 @@ pub const MAX_PEAK: f32 = Strength::Full.peak();
 
 /// The bell: 1 at the pointer, 0 at `REACH` px and beyond, a raised cosine between (zero slope at both ends, so no kink).
 pub fn bell(distance: f32) -> f32 {
-    let u = (distance.abs() / REACH).min(1.0);
+    let u = (distance.abs() / reach()).min(1.0);
     0.5 * (1.0 + (std::f32::consts::PI * u).cos())
 }
 
@@ -62,8 +66,7 @@ pub fn natural_width(slots: &[Slot], icon_sizes: &[f32]) -> f32 {
     if slots.is_empty() {
         return 2.0 * DOCK_PADDING;
     }
-    let seps = slots.iter().filter(|s| **s == Slot::Separator).count();
-    2.0 * DOCK_PADDING + icon_sizes.iter().sum::<f32>() + seps as f32 * SEPARATOR_WIDTH + (slots.len() - 1) as f32 * ICON_GAP
+    2.0 * DOCK_PADDING + icon_sizes.iter().sum::<f32>() + fixed_width(slots) + (slots.len() - 1) as f32 * icon_gap()
 }
 
 /// Where each item lies (`(x, width)`, logical px from the row's left edge, the padding included) while the icons have `icon_sizes`
@@ -75,20 +78,22 @@ pub fn fit(slots: &[Slot], icon_sizes: &[f32], width: f32) -> Vec<(f32, f32)> {
         return Vec::new();
     }
     let inner = (width - 2.0 * DOCK_PADDING).max(0.0);
-    let separators = slots.iter().filter(|s| **s == Slot::Separator).count();
+    let others = fixed_width(slots);
     let icon_total: f32 = icon_sizes.iter().sum();
     let gaps = slots.len() - 1;
-    let fixed = icon_total + separators as f32 * SEPARATOR_WIDTH;
+    let fixed = icon_total + others;
     let (gap, k) = if gaps == 0 {
         (0.0, if icon_total > inner && icon_total > 0.0 { inner / icon_total } else { 1.0 })
     } else {
-        let gap = ((inner - fixed) / gaps as f32).min(ICON_GAP);
-        if gap >= MIN_GAP {
+        let least = MIN_GAP.min(icon_gap());
+        let gap = ((inner - fixed) / gaps as f32).min(icon_gap());
+        // (a hair less is the rounding of the row's own width, not a row that is too narrow)
+        if gap >= least - 1e-3 {
             (gap, 1.0)
         } else {
             // not even the least gaps fit: all icons give a little
-            let room = inner - separators as f32 * SEPARATOR_WIDTH - gaps as f32 * MIN_GAP;
-            (MIN_GAP, if icon_total > 0.0 { (room / icon_total).clamp(0.0, 1.0) } else { 1.0 })
+            let room = inner - others - gaps as f32 * least;
+            (least, if icon_total > 0.0 { (room / icon_total).clamp(0.0, 1.0) } else { 1.0 })
         }
     };
     let mut x = DOCK_PADDING;
@@ -100,11 +105,11 @@ pub fn fit(slots: &[Slot], icon_sizes: &[f32], width: f32) -> Vec<(f32, f32)> {
         }
         let w = match s {
             Slot::Icon => {
-                let w = icon_sizes.get(icon).copied().unwrap_or(ICON_REST) * k;
+                let w = icon_sizes.get(icon).copied().unwrap_or(icon_rest()) * k;
                 icon += 1;
                 w
             }
-            Slot::Separator => SEPARATOR_WIDTH,
+            other => other.fixed().unwrap_or(0.0),
         };
         out.push((x, w));
         x += w;

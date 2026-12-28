@@ -354,6 +354,96 @@ pub fn pin_desktop_path(path: PathBuf, is_dir: bool, name: String, cx: &mut App)
     .detach();
 }
 
+/// What a file or a folder is called in the dock: a program, a shortcut and a link without their ending, anything else in full.
+fn shown_name(path: &std::path::Path, is_dir: bool) -> String {
+    let short = !is_dir && path.extension().is_some_and(|e| ["lnk", "url", "exe"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    // (a drive has no name of its own: "D:\\")
+    let name = if short { path.file_stem() } else { path.file_name() };
+    name.map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Puts programs, shortcuts, folders, links and any other files into the capsule, at the `at`-th place among its pinned apps (`None`:
+/// after them). On a worker thread; the islands read the list again when the file is written.
+pub fn add_paths(paths: Vec<PathBuf>, at: Option<usize>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let written = cx
+            .background_executor()
+            .spawn(async move {
+                // (each goes to the same place: the last one first keeps their order)
+                paths.iter().rev().filter(|p| matches!(add_path(p, at), Ok(Changed::Written))).count()
+            })
+            .await;
+        log::info!("dock: {written} new things in the capsule");
+        if written > 0 {
+            let _ = cx.update(reload_islands);
+        }
+    })
+    .detach();
+}
+
+fn add_path(path: &std::path::Path, at: Option<usize>) -> Result<Changed, ownpins::ChangeError> {
+    use ownpins::{IconRec, LaunchRec, OwnPin};
+    let is_dir = path.is_dir();
+    let name = shown_name(path, is_dir);
+    let is_link = !is_dir && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    // (a shortcut is read as the taskbar's pins are, so that its program's windows are found: see `add_left_path`)
+    let read = is_link
+        .then(|| {
+            let (link, shown) = (path.to_path_buf(), name.clone());
+            rf_win::sta::call(std::time::Duration::from_secs(15), move || rf_win::dock::pins::pinned_from_shortcut(&link, &shown)).flatten()
+        })
+        .flatten();
+    let pin = match read {
+        Some(pin) => pin,
+        None => desktop_path_pin(path, is_dir, name.clone())?
+            .unwrap_or_else(|| OwnPin {
+                name,
+                aumid: Some(format!("rustyfiles:file:{}", path.to_string_lossy().to_lowercase())),
+                exe: None,
+                launch: LaunchRec::Link { path: path.to_path_buf() },
+                icon: IconRec::File { path: path.to_path_buf() },
+            })
+            .to_pinned(),
+    };
+    let folder = self::path().and_then(|p| p.parent().map(|d| d.join(COPIES)));
+    apply_with(move |f| {
+        // (its shortcut is copied into the dock's own folder only when it is new to the dock)
+        if !f.clone().pin_custom(OwnPin::from_pinned(&pin)) {
+            return false;
+        }
+        let own = match &folder {
+            Some(dir) if is_link => rf_win::dock::startdrag::localized(pin, dir),
+            _ => pin,
+        };
+        let added = f.pin_custom(OwnPin::from_pinned(&own));
+        if added && let Some(at) = at {
+            f.put_last_at(at, |p| p.exists());
+        }
+        added
+    })
+}
+
+/// A web address (`https://…`, nothing else in the text) and the name it is given in the dock: its site.
+pub fn web_address(text: &str) -> Option<(String, String)> {
+    let text = text.trim();
+    let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"))?;
+    let site = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let site = site.strip_prefix("www.").unwrap_or(site);
+    let fine = !site.is_empty() && text.len() <= 2048 && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    fine.then(|| (text.to_string(), site.chars().map(|c| if "\\:*?\"<>|".contains(c) { '-' } else { c }).collect()))
+}
+
+/// Puts a web address into the capsule, as the shortcut Windows makes of one dragged from a browser.
+pub fn add_address(address: String, site: String, cx: &mut App) {
+    let Some(dir) = path().and_then(|p| p.parent().map(|d| d.join(COPIES))) else { return };
+    let file = dir.join(format!("{site}.url"));
+    let write = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, format!("[InternetShortcut]\r\nURL={address}\r\n")));
+    match write {
+        Ok(()) => add_paths(vec![file], None, cx),
+        Err(e) => log::warn!("dock: cannot write the link: {e}"),
+    }
+}
+
 fn windows_root() -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
 }
@@ -582,6 +672,19 @@ fn copy_shortcut(from: &std::path::Path, dir: &std::path::Path) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::{copy_shortcut, retry_attempts};
+
+    #[test]
+    fn what_is_dropped_has_a_name_and_only_a_web_address_is_a_link() {
+        use std::path::Path;
+        assert_eq!(super::shown_name(Path::new(r"C:\a\Paint.lnk"), false), "Paint");
+        assert_eq!(super::shown_name(Path::new(r"C:\a\notes.v2.txt"), false), "notes.v2.txt");
+        assert_eq!(super::shown_name(Path::new(r"C:\a\proyecto.1"), true), "proyecto.1");
+        assert_eq!(super::shown_name(Path::new(r"D:\"), true), r"D:\");
+        assert_eq!(super::web_address(" https://www.example.com:80/a?b=1 "), Some(("https://www.example.com:80/a?b=1".into(), "example.com-80".into())));
+        for bad in ["", "example.com", "https://", "file:///c:/a.exe", "https://a.b/\r\nIconFile=x", "see https://a.b"] {
+            assert_eq!(super::web_address(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_shortcut_is_copied_beside_the_pin_file_and_the_original_is_left_alone() {

@@ -205,6 +205,14 @@ fn identity_of(h: HWND) -> (Option<String>, Option<Relaunch>) {
     }
 }
 
+/// Whether the program is a part of Windows' own shell that Explorer gives no button: the Start menu and the search beside it. Their
+/// windows pass the style rules while they are open (Windows 10 opens the search's together with Start).
+fn is_shell_surface(exe: &std::path::Path) -> bool {
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(name.as_str(), "searchapp.exe" | "searchhost.exe" | "startmenuexperiencehost.exe" | "shellexperiencehost.exe")
+        && exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("SystemApps"))
+}
+
 fn task_of(h: HWND) -> Option<Task> {
     unsafe {
         if !IsWindowVisible(h).as_bool() || !top_level(h) {
@@ -225,8 +233,12 @@ fn task_of(h: HWND) -> Option<Task> {
         if is_helper(&title, r.right - r.left, r.bottom - r.top, minimized, seen_real) {
             return None;
         }
+        let exe = exe_of(pid);
+        if exe.as_deref().is_some_and(is_shell_surface) {
+            return None;
+        }
         let (app_id, relaunch) = identity_of(h);
-        Some(Task { hwnd: h.0 as isize, title, pid, exe: exe_of(pid), app_id, minimized, relaunch })
+        Some(Task { hwnd: h.0 as isize, title, pid, exe, app_id, minimized, relaunch })
     }
 }
 
@@ -481,6 +493,15 @@ pub fn watch(on_change: impl Fn(Changes) + Send + 'static) -> anyhow::Result<Tas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_menu_and_the_search_are_no_programs_of_the_users() {
+        let is = |p: &str| is_shell_surface(std::path::Path::new(p));
+        assert!(is(r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe"));
+        assert!(is(r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"));
+        assert!(!is(r"D:\tools\SearchApp.exe"), "a program of the same name elsewhere");
+        assert!(!is(r"C:\Windows\SystemApps\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\MicrosoftEdge.exe"));
+    }
 
     #[test]
     fn style_rules_match_explorer() {

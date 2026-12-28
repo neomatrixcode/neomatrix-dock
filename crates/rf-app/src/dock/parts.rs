@@ -46,12 +46,15 @@ fn hold_on(as_shell: bool, s: &mut Settings) {
     if as_shell {
         s.dock_enabled = true;
         s.shell_desktop_cover = true;
+        s.dock_capsule = false;
     }
 }
 
-/// Whether the part runs with these settings: the one switch is on and the part is not held off by its own value.
+/// Whether the part runs with these settings: the one switch is on and the part is not held off by its own value. The capsule stands
+/// beside Windows' own shell and takes nothing of it but, when asked to, the Windows key; with the right island beside it the tray
+/// icons are ours too and Windows' taskbar is hidden.
 pub fn runs(s: &Settings, part: Part) -> bool {
-    s.dock_enabled && part.own_value(s)
+    s.dock_enabled && part.own_value(s) && (!s.dock_capsule || part == Part::WinKey || (s.dock_capsule_tray && matches!(part, Part::Taskbar | Part::TrayHost)))
 }
 
 /// [`runs`] for every part, in [`Part::ALL`] order.
@@ -189,6 +192,17 @@ mod tests {
 
     /// Issue 812: as the shell there is no Explorer desktop, so "use Windows' own desktop" left a black screen: the shell runs with
     /// its own desktop, and the Dock's switch on, whatever the file says. Outside the shell nothing changes.
+    #[test]
+    fn the_capsule_takes_the_taskbar_and_the_tray_only_with_its_right_island() {
+        let mut s = Settings { dock_enabled: true, dock_capsule: true, ..Default::default() };
+        let on = |s: &Settings| Part::ALL.into_iter().filter(|p| runs(s, *p)).collect::<Vec<_>>();
+        assert_eq!(on(&s), [Part::WinKey]);
+        s.dock_capsule_tray = true;
+        assert_eq!(on(&s), [Part::Taskbar, Part::WinKey, Part::TrayHost]);
+        s.dock_capsule = false;
+        assert_eq!(on(&s), Part::ALL);
+    }
+
     #[test]
     fn as_the_shell_the_dock_and_its_desktop_run_whatever_the_file_says() {
         let mut s = Settings { dock_enabled: false, shell_desktop_cover: false, ..Default::default() };

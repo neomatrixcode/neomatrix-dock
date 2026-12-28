@@ -55,7 +55,8 @@ pub fn log_only_from(value: Option<&str>) -> bool {
 pub fn wanted(s: &Settings) -> (bool, bool) {
     // (the dock switch and each part's own value: `dock::parts`; the Windows key opens OUR Start only while our Start is on: with it
     // off the key is Windows' own, as the Start button's click is (issue 155: the key still opened ours))
-    (crate::dock::parts::runs(s, Part::WinKey) && s.dock_own_start, crate::dock::parts::runs(s, Part::Switcher))
+    let ours = if s.dock_capsule { s.dock_start_key == crate::settings::StartOpens::Ours } else { s.dock_own_start };
+    (crate::dock::parts::runs(s, Part::WinKey) && ours, crate::dock::parts::runs(s, Part::Switcher))
 }
 
 /// Whether the replacement-shell chords are ours: the Windows-key switch is on and Explorer is absent
@@ -1098,6 +1099,9 @@ mod tests {
         assert_eq!(wanted(&Settings::parse_lenient_pub("dock_enabled = true\nshell_win_key = \"evet\"\nshell_own_switcher = 3\n").unwrap()), (false, false));
         let own_off = Settings { dock_enabled: true, shell_win_key: true, dock_own_start: false, ..Default::default() };
         assert!(!wanted(&own_off).0, "our Start off: the Windows key is Windows' own (issue 155)");
+        let capsule = Settings { dock_enabled: true, dock_capsule: true, ..Default::default() };
+        assert_eq!(wanted(&capsule), (false, false), "beside Windows' own shell the keys are Windows'");
+        assert_eq!(wanted(&Settings { dock_start_key: crate::settings::StartOpens::Ours, ..capsule }), (true, false));
         let one = Settings { dock_enabled: true, shell_win_key: false, ..Default::default() };
         assert_eq!(wanted(&one), (false, true));
         // the file an older build saved: every part false, the dock on: no hook is installed by the update

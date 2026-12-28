@@ -5,7 +5,7 @@
 //! A panel is an ordinary (activatable) pop-up window of the dock process. The islands are never activated (see `island.rs`), a panel
 //! is: it takes the keyboard while it is open and gives it back to the window that had it when it closes.
 
-use super::layout::{DockEdge, Rect, px};
+use super::layout::{DockEdge, Rect, edge_axes, edge_back, px};
 
 /// The gap between an island's visible glass and the panel above it, logical px.
 pub const GAP: f32 = 8.0;
@@ -42,13 +42,18 @@ impl PanelId {
 /// The rectangle (device px, screen coordinates) of a panel of `size` logical px that sits above the island whose VISIBLE glass is
 /// `glass`, `GAP` above its top edge, lined up with its `side` edge, and kept inside the monitor's `work` area. A panel wider than
 /// the work area is narrowed to it; one taller than the room above the island is shortened to that room (a panel never covers the
-/// island, whatever the screen).
+/// island, whatever the screen). Under an island that hangs from the top (`layout::hangs`) it stands below, by the same rules.
 pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) -> Rect {
     let w = px(size.0, scale).clamp(1, work.width().max(1));
-    let room = (glass.top - px(GAP, scale) - work.top).max(1);
-    let h = px(size.1, scale).clamp(1, room);
-    let bottom = glass.top - px(GAP, scale);
-    let top = (bottom - h).max(work.top);
+    let gap = px(GAP, scale);
+    let (top, h) = if super::layout::hangs(glass, work) {
+        let top = glass.bottom + gap;
+        (top, px(size.1, scale).clamp(1, (work.bottom - top).max(1)))
+    } else {
+        let bottom = glass.top - gap;
+        let h = px(size.1, scale).clamp(1, (bottom - work.top).max(1));
+        ((bottom - h).max(work.top), h)
+    };
     let wanted = match side {
         Side::Left => glass.left,
         Side::Right => glass.right - w,
@@ -62,7 +67,13 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
 /// and bottom respectively, just as they align left and right on the bottom dock.
 pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, edge: DockEdge) -> Rect {
     match edge {
-        DockEdge::Bottom => place(glass, size, scale, side, work),
+        // (`place` opens downward under a glass that hangs from the top)
+        DockEdge::Bottom | DockEdge::Top => place(glass, size, scale, side, work),
+        DockEdge::Left => {
+            // (the right edge's picture in a mirror)
+            let turn = |r: Rect| Rect::new(-r.right, r.top, -r.left, r.bottom);
+            turn(place_on_edge(turn(glass), size, scale, side, turn(work), DockEdge::Right))
+        }
         DockEdge::Right => {
             let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
             let w = px(size.0, scale).clamp(1, right - work.left);
@@ -86,34 +97,40 @@ pub fn centred_in(rect: Rect, work: Rect) -> Rect {
     Rect::from_xywh(left, rect.top, w, rect.height())
 }
 
+/// The panel `rect` moved along the dock's edge until its middle is at `at` (screen px on that axis), kept inside `work`.
+pub fn centred_at(rect: Rect, at: i32, work: Rect, edge: DockEdge) -> Rect {
+    let start = |at: i32, len: i32, lo: i32, hi: i32| (at - len / 2).clamp(lo, (hi - len).max(lo));
+    if edge.vertical() {
+        Rect::from_xywh(rect.left, start(at, rect.height(), work.top, work.bottom), rect.width(), rect.height())
+    } else {
+        Rect::from_xywh(start(at, rect.width(), work.left, work.right), rect.top, rect.width(), rect.height())
+    }
+}
+
+/// Where the middle of a panel `len` long goes over an icon at `icon` of a dock that runs from `ends.0` to `ends.1`: over the icon, but
+/// not past the dock's end; over the dock's middle when the panel is longer than the dock.
+pub fn over_icon(icon: f32, len: i32, ends: (i32, i32)) -> f32 {
+    let half = len as f32 / 2.0;
+    let (a, b) = (ends.0 as f32 + half, ends.1 as f32 - half);
+    if a > b { (ends.0 + ends.1) as f32 / 2.0 } else { icon.clamp(a, b) }
+}
+
 /// A panel placed by [`place_on_edge`] moved inward until it also stands clear of the other islands in `others`. The side islands
 /// are shorter than the middle one and their bottoms are on one line. A wide panel lined up with a side island therefore reaches
 /// over the middle island while its foot is still below the middle island top. The two then overlap on screen (issue 2492). A panel
 /// that reaches no other island is left where it was. One pushed against the far side of `work` gives up size instead of leaving it.
 pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, edge: DockEdge) -> Rect {
-    let gap = px(GAP, scale);
-    match edge {
-        DockEdge::Bottom => {
-            let bottom = others
-                .iter()
-                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
-                .map(|o| o.top - gap)
-                .fold(panel.bottom, i32::min)
-                .max(work.top + 1);
-            let top = (bottom - panel.height()).max(work.top);
-            Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
-        }
-        DockEdge::Right => {
-            let right = others
-                .iter()
-                .filter(|o| o.width() > 0 && o.height() > 0 && o.top < panel.bottom && o.bottom > panel.top)
-                .map(|o| o.left - gap)
-                .fold(panel.right, i32::min)
-                .max(work.left + 1);
-            let left = (right - panel.width()).max(work.left);
-            Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
-        }
-    }
+    let (gap, panel, work) = (px(GAP, scale), edge_axes(panel, edge), edge_axes(work, edge));
+    let bottom = others
+        .iter()
+        .filter(|o| o.width() > 0 && o.height() > 0)
+        .map(|o| edge_axes(*o, edge))
+        .filter(|o| o.left < panel.right && o.right > panel.left)
+        .map(|o| o.top - gap)
+        .fold(panel.bottom, i32::min)
+        .max(work.top + 1);
+    let top = (bottom - panel.height()).max(work.top);
+    edge_back(Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1)), edge)
 }
 
 /// What a click on a panel's button does.
@@ -575,6 +592,14 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_over_an_icon_stays_over_its_dock() {
+        assert_eq!(over_icon(359.0, 1000, (331, 2228)), 831.0, "the icon at the dock's start: the panel starts there too");
+        assert_eq!(over_icon(1200.0, 1000, (331, 2228)), 1200.0);
+        assert_eq!(over_icon(2200.0, 1000, (331, 2228)), 1728.0);
+        assert_eq!(over_icon(600.0, 1000, (500, 900)), 700.0, "a dock shorter than the panel");
+    }
+
+    #[test]
     fn a_centred_panel_stands_in_the_middle_of_the_work_area_and_never_leaves_it() {
         let work = Rect::from_xywh(0, 0, 1920, 1040);
         let at_the_left = Rect::from_xywh(200, 300, 642, 600);
@@ -659,6 +684,43 @@ mod tests {
         assert_eq!(r.right, glass.right);
         assert_eq!(r.bottom, glass.top - 8);
         assert!(work.covers(&r));
+    }
+
+    #[test]
+    fn a_panel_of_an_island_that_hangs_from_the_top_opens_below_it() {
+        let work = Rect::new(0, 0, 2560, 1440);
+        let glass = super::super::layout::hung((340, 36), work, 1.0, false, true);
+        assert_eq!((glass.right, glass.top, glass.width(), glass.height()), (2554, 6, 340, 36));
+        let r = place(glass, (400.0, 500.0), 1.0, Side::Right, work);
+        assert_eq!((r.right, r.top, r.height()), (glass.right, glass.bottom + 8, 500));
+        // one taller than the screen ends at the screen's edge
+        assert_eq!(place(glass, (400.0, 5000.0), 1.0, Side::Right, work).bottom, work.bottom);
+        // in the left corner it lines up with the island's left edge
+        let left = super::super::layout::hung((glass.width(), glass.height()), work, 1.0, true, true);
+        assert_eq!((left.left, left.top, left.width()), (6, 6, 340));
+        assert_eq!(place(left, (400.0, 500.0), 1.0, Side::Left, work), Rect::from_xywh(6, left.bottom + 8, 400, 500));
+        // a row the other way round: the same box as far from the other end, and a point in one is in the other
+        let (b, m) = (Rect::from_xywh(14, 10, 24, 24), super::super::layout::mirrored(Rect::from_xywh(14, 10, 24, 24), left));
+        assert_eq!((m, super::super::layout::mirrored(m, left)), (Rect::from_xywh(346 - 8 - 24, 10, 24, 24), b));
+        for x in [13, 14, 37, 38] {
+            let (px, py) = super::super::layout::mirrored_point((x, 20), left);
+            assert_eq!(b.contains(x, 20), m.contains(px, py), "{x}");
+        }
+        // the glass grows out of the island downward: its top right corner stays
+        let spec = super::super::grow::Spec::new(glass, r, super::super::grow::Corner::BottomRight, 18.0, 8.0);
+        assert!(spec.corner_is_fixed() && spec.grown.top == glass.top && spec.grown.bottom == r.bottom);
+        assert!(super::super::grow_panels::grown_if_clear(glass, r, super::super::grow::Corner::BottomRight, &[Rect::new(900, 1380, 1600, 1424)], 8).is_ok());
+    }
+
+    #[test]
+    fn a_panel_opens_inward_from_the_top_and_from_the_left() {
+        let work = Rect::new(0, 0, 2560, 1440);
+        let r = place_on_edge(Rect::new(1000, 4, 1600, 76), (400.0, 500.0), 1.0, Side::Left, work, DockEdge::Top);
+        assert_eq!(r, Rect::from_xywh(1000, 84, 400, 500));
+        let r = place_on_edge(Rect::new(4, 400, 76, 1000), (400.0, 500.0), 1.0, Side::Left, work, DockEdge::Left);
+        assert_eq!(r, Rect::from_xywh(84, 400, 400, 500));
+        let clear = clear_of_islands(Rect::from_xywh(60, 400, 400, 500), &[Rect::new(4, 300, 76, 1000)], 1.0, work, DockEdge::Left);
+        assert_eq!((clear.left, clear.width()), (84, 400));
     }
 
     #[test]
@@ -929,5 +991,14 @@ mod tests {
         prepare_panel_window(0);
         hide(0);
         give_back(0);
+    }
+
+    #[test]
+    fn a_panel_stands_over_the_place_it_was_asked_from_and_stays_on_the_screen() {
+        let work = Rect::new(0, 0, 1000, 800);
+        let r = Rect::from_xywh(100, 300, 340, 500);
+        assert_eq!(centred_at(r, 600, work, DockEdge::Bottom), Rect::from_xywh(430, 300, 340, 500));
+        assert_eq!(centred_at(r, 990, work, DockEdge::Top), Rect::from_xywh(660, 300, 340, 500));
+        assert_eq!(centred_at(r, 10, work, DockEdge::Left), Rect::from_xywh(100, 0, 340, 500));
     }
 }

@@ -85,7 +85,7 @@ pub fn grown_if_clear(island: Rect, panel: Rect, corner: Corner, others: &[Rect]
     let fixed = match corner {
         Corner::BottomLeft => grown.left == island.left,
         Corner::BottomRight => grown.right == island.right,
-    } && grown.bottom == island.bottom;
+    } && super::grow::row_edge_is_fixed(island, grown);
     if !fixed {
         return Err(Blocked::CornerMoves);
     }

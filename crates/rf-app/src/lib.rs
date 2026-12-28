@@ -150,6 +150,10 @@ mod share;
 #[cfg(windows)]
 mod taskbar_preview;
 #[cfg(windows)]
+mod pair;
+#[cfg(windows)]
+mod taskbar_shape;
+#[cfg(windows)]
 mod update_splash;
 mod shelf_view;
 mod status_center;
@@ -641,6 +645,11 @@ pub(crate) fn activate_main_services(cx: &mut App) {
         state_api::apply(s.state_api, cx);
     }
     dock::control::start_if_wanted(&s);
+    // the alerts beside Windows' own taskbar (off until the user turns them on), here so that they need no process of their own
+    dock::hyperisland::sync_solo(cx);
+    cx.observe_global::<settings::Settings>(dock::hyperisland::sync_solo).detach();
+    #[cfg(windows)]
+    taskbar_shape::follow(cx);
     // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)
     shell::keylayer::watch_main(cx);
     // the folder organizer's watchers (only if a rule runs by itself); not in helper processes

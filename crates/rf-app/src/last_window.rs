@@ -73,6 +73,10 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
     crate::hover_tip::shutdown(cx);
     // menus / flyouts left behind go too
     for w in cx.windows() {
+        // (but the alerts beside Windows' taskbar go on in the tray: Windows' own volume box is put away for them)
+        if what == Next::StayInBackground && crate::dock::hyperisland::is_window(w, cx) {
+            continue;
+        }
         let _ = w.update(cx, |_, window, _| window.remove_window());
     }
     match what {

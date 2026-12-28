@@ -28,17 +28,24 @@ fn is_desktop_class(class: &str) -> bool {
 }
 
 struct Walk<'a> {
-    areas: &'a [Rect],
+    groups: &'a [&'a [Rect]],
     own_pid: u32,
-    found: bool,
+    /// Bit `i`: a window lies over one of group `i`.
+    found: u32,
 }
 
 /// Whether a window of another program lies over one of `areas` (screen device px: the dock's islands).
 pub fn window_over(areas: &[Rect]) -> bool {
-    if areas.is_empty() {
-        return false;
+    windows_over(&[areas]) != 0
+}
+
+/// [`window_over`] for several groups of areas in one pass: bit `i` of the answer is group `i`'s.
+pub fn windows_over(groups: &[&[Rect]]) -> u32 {
+    debug_assert!(groups.len() < 32);
+    if groups.iter().all(|g| g.is_empty()) {
+        return 0;
     }
-    let mut walk = Walk { areas, own_pid: std::process::id(), found: false };
+    let mut walk = Walk { groups, own_pid: std::process::id(), found: 0 };
     // SAFETY: `walk` lives on this stack frame through EnumWindows, which calls back on this thread only.
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut walk as *mut Walk<'_> as isize));
@@ -47,7 +54,7 @@ pub fn window_over(areas: &[Rect]) -> bool {
 }
 
 unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: lparam is the address of the `Walk` of `window_over`, alive during EnumWindows; the calls only read.
+    // SAFETY: lparam is the address of the `Walk` of `windows_over`, alive during EnumWindows; the calls only read.
     unsafe {
         let walk = &mut *(lparam.0 as *mut Walk<'_>);
         if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
@@ -77,12 +84,13 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
             return BOOL(1);
         }
         let frame = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        if walk.areas.iter().any(|a| meets(frame, *a)) {
-            walk.found = true;
-            // (stops the walk)
-            return BOOL(0);
+        for (i, areas) in walk.groups.iter().enumerate() {
+            if areas.iter().any(|a| meets(frame, *a)) {
+                walk.found |= 1 << i;
+            }
         }
-        BOOL(1)
+        // (the walk stops once there is nothing left to find)
+        BOOL::from(walk.groups.iter().enumerate().any(|(i, g)| !g.is_empty() && walk.found & (1 << i) == 0))
     }
 }
 

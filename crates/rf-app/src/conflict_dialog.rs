@@ -60,7 +60,7 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
         .or_else(cover_win)
         .or(window)
         .or_else(|| cx.active_window())
-        .or_else(|| cx.windows().first().copied());
+        .or_else(|| crate::workspace::any_window(cx));
     let Some(target) = target else {
         if let Some(r) = reply.borrow_mut().take() {
             let _ = r.send(Some(vec![Resolve::KeepBoth; list.len()]));

@@ -7,7 +7,6 @@
 //! app's logo files, [`choose_frame`] for the frames of a program's icon), and which smaller copies to keep so that the picture drawn
 //! at any moment of the grow is never reduced by more than a small step ([`level_sizes`], [`pick_level`]).
 
-use super::layout::ICON_REST;
 
 /// The smallest and the largest picture the dock keeps for one icon (device px on a side).
 pub const MIN_PX: u32 = 16;
@@ -26,14 +25,14 @@ fn sane(v: f32) -> f32 {
 
 /// Device px of an icon at rest. `unit` is device px per dock unit (the monitor's scale times the dock's size).
 pub fn rest_px(unit: f32) -> u32 {
-    ((ICON_REST * sane(unit)).round() as u32).clamp(MIN_PX, MAX_PX)
+    ((super::layout::icon_rest() * sane(unit)).round() as u32).clamp(MIN_PX, MAX_PX)
 }
 
 /// The most device px an icon is ever drawn at: its rest size times the magnification's peak (1 when the magnification is off), times
 /// the unit. Never less than [`rest_px`].
 pub fn peak_px(unit: f32, peak: f32) -> u32 {
     let peak = if peak.is_finite() { peak.max(1.0) } else { 1.0 };
-    ((ICON_REST * peak * sane(unit)).ceil() as u32).clamp(rest_px(unit), MAX_PX)
+    ((super::layout::icon_rest() * peak * sane(unit)).ceil() as u32).clamp(rest_px(unit), MAX_PX)
 }
 
 /// The sizes of the pictures kept for one icon, smallest first: the rest size, the peak size and, between them, as many sizes as it
@@ -193,6 +192,7 @@ pub fn choose_frame(frames: &[FrameInfo], need: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::layout::ICON_REST;
     use crate::dock::magnify::{MAX_PEAK, Strength};
 
     #[test]

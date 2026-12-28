@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rf_win::dock::clock::ClockLines;
 use rf_win::dock::hover::Slot;
-use rf_win::dock::layout::{ICON_REST, MIDDLE_HEIGHT, Rect, SEPARATOR_WIDTH};
+use rf_win::dock::layout::{icon_rest, MIDDLE_HEIGHT, Rect, SEPARATOR_WIDTH};
 use rf_win::dock::magnify::{self, Frame};
 use rf_win::weather::Condition;
 
@@ -402,7 +402,14 @@ pub fn secondary_lengths(vertical: bool, search: rf_win::dock::monitors::Search,
 
 /// The middle island's width at rest for this many icons and separators (`rf_win` has the formula; icons at rest are 44 px).
 pub fn middle_width_at_rest(icons: usize, separators: usize) -> f32 {
-    rf_win::dock::layout::middle_width(&vec![ICON_REST; icons], separators)
+    rf_win::dock::layout::middle_width(&vec![icon_rest(); icons], separators)
+}
+
+/// The box of a widget that lies at `x` and is `w` wide in this glass (dock units): in the middle of its height, with less of an edge the
+/// lower the glass is.
+pub fn widget_box(glass: [f32; 4], x: f32, w: f32) -> [f32; 4] {
+    let edge = 6.0 + (glass[3] - rf_win::dock::thin::THIN_HEIGHT) / 6.0;
+    [x, glass[1] + edge, w, glass[3] - 2.0 * edge]
 }
 
 /// Where each slot lies at rest (`(x, width)` in logical px from the island's left edge, padding included) in an island that is
@@ -410,7 +417,7 @@ pub fn middle_width_at_rest(icons: usize, separators: usize) -> f32 {
 /// `rf_win::dock::hover::slot_spans` whenever the island has its full width.
 pub fn rest_layout(slots: &[Slot], width: f32) -> Vec<(f32, f32)> {
     let icons = slots.iter().filter(|s| **s == Slot::Icon).count();
-    magnify::fit(slots, &vec![ICON_REST; icons], width)
+    magnify::fit(slots, &vec![icon_rest(); icons], width)
 }
 
 /// The task buttons of the One bar with window titles (dock units).
@@ -615,6 +622,7 @@ pub fn initial(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rf_win::dock::layout::ICON_REST;
     use rf_win::dock::hover::slot_spans;
 
     /// The islands are made before the host holds their dock, so the first width an island asks for is dropped. It must not be

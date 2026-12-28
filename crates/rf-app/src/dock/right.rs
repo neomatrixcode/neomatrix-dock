@@ -323,7 +323,7 @@ impl RightIsland {
     /// The island's own buttons on the screen (device px): the first one's left edge, the distance from one's left edge to the next
     /// one's, a button's width, and the glass they stand in as it is drawn now.
     fn status_geo(&self, cx: &App) -> Option<(i32, i32, i32, rf_win::dock::layout::Rect)> {
-        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
+        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::edge_of(Kind::Right, cx).turn());
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let u = |v: f32| rf_win::dock::layout::px(v, unit);
         Some((glass.left + u(plan::SIDE_PAD + self.tray_extra), u(plan::BUTTON + plan::RIGHT_GAP), u(plan::BUTTON), glass))
@@ -332,16 +332,18 @@ impl RightIsland {
     /// Where the pointer at `cursor` would put a dragged button: `None` when it is away from the island (more than the island's
     /// height above or below it, or more than a button beside it).
     fn status_target(&self, cursor: (i32, i32), cx: &App) -> Option<usize> {
-        let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+        let cursor = if super::host::tray_vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let (first, step, button, glass) = self.status_geo(cx)?;
+        let cursor = if super::host::tray_mirrored(cx) { rf_win::dock::layout::mirrored_point(cursor, glass) } else { cursor };
         let near = cursor.1 >= glass.top - glass.height() && cursor.1 < glass.bottom + glass.height() && cursor.0 >= glass.left - step && cursor.0 < glass.right + step;
         near.then(|| status_order::drop_index(self.status_buttons(cx).len(), first, step, button, cursor.0))
     }
 
     /// Whether the pointer at `cursor` is on this button.
     fn status_hit(&self, which: Status, cursor: (i32, i32), cx: &App) -> bool {
-        let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+        let cursor = if super::host::tray_vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
+        let cursor = if super::host::tray_mirrored(cx) { rf_win::dock::layout::mirrored_point(cursor, glass) } else { cursor };
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
         // (a wider battery block moves the buttons after it and is wider itself: `status_widths`)
         let Some(unit) = super::host::side_unit_on(self.mon, cx) else { return false };
@@ -437,7 +439,7 @@ impl RightIsland {
     /// The width the content needs now (logical px). The primary monitor's: the symbols, the clock and the bell, and the tray strip's
     /// room; a secondary monitor's: the clock and, when there is room, the bell.
     fn wanted_width(&self, cx: &App) -> f32 {
-        if super::host::vertical(cx) {
+        if super::host::tray_vertical(cx) {
             let buttons = self.status_buttons(cx).len();
             let status = plan::status_block(buttons);
             // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
@@ -590,8 +592,10 @@ impl RightIsland {
         let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Right, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
-        let point = if super::host::vertical(cx) { (point.1, point.0) } else { point };
+        let point = if super::host::tray_vertical(cx) { (point.1, point.0) } else { point };
         let (width, height) = (self.wanted_width(cx), super::host::side_height_on(self.mon, cx));
+        // (the boxes are told in the usual order: a row the other way round is looked at in the mirror)
+        let point = if super::host::tray_mirrored(cx) { (width - point.0, point.1) } else { point };
         let controls = self.controls(cx);
         if super::empty::side_is_empty(width, height, &controls, point) {
             return Some(Spot::Glass);
@@ -610,7 +614,7 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_width = if super::host::tray_vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
             let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
             // the "Show desktop" strip after the bell (the last box), the island's full height
@@ -648,9 +652,9 @@ impl RightIsland {
 
     /// Where one of the island's own controls is on the screen (device px), with its tip's text.
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
-        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
+        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::edge_of(Kind::Right, cx).turn());
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_w = if super::host::tray_vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
@@ -691,10 +695,11 @@ impl RightIsland {
             _ => return None,
         };
         let d = |v: f32| rf_win::dock::layout::px(v, unit);
-        let edge = super::host::dock_edge(cx);
+        let edge = super::host::edge_of(Kind::Right, cx).turn();
         let logical = rf_win::dock::layout::edge_axes(glass, edge);
         let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
-        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
+        let turn = |r| if super::host::tray_mirrored(cx) { rf_win::dock::layout::mirrored(r, logical) } else { r };
+        let rect = rf_win::dock::layout::edge_axes(turn(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::tray_vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3]))), edge);
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -826,7 +831,7 @@ fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
 
 /// Whether the battery button is the battery block's wider one (`dock_battery_block`, a horizontal dock, a battery to show).
 fn battery_block_wide(cx: &App) -> bool {
-    !super::host::vertical(cx)
+    !super::host::tray_vertical(cx)
         && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block)
         && cx.try_global::<super::sysstate::SysState>().is_some_and(|s| s.battery.present)
 }
@@ -1053,18 +1058,23 @@ fn show_desktop_on(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_show_desktop)
 }
 
+/// The gap before a control in the island's row: at its left, or at its right with the row the other way round.
+fn before<E: Styled>(d: E, gap: f32, turned: bool) -> E {
+    if turned { d.mr(px(gap)) } else { d.ml(px(gap)) }
+}
+
 /// The "Show desktop" strip: a thin bar with a hairline on its left, as at the end of Windows' taskbar. A click minimizes every window
 /// and shows the desktop, the next one brings them back (Win+D's own toggle, `shell::keylayer`).
-fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement {
+fn show_desktop_strip(pal: Palette, k: f32, vertical: bool, turned: bool) -> impl IntoElement {
     div()
         .id("dock-show-desktop")
-        .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mr(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
+        .when(!vertical, |d| before(d, plan::RIGHT_GAP * k, turned).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).map(|d| before(d, -plan::SIDE_PAD * k, !turned)).h(px(plan::BUTTON * k)))
         .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mb(px(-plan::SIDE_PAD * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
         // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its top on a vertical one (a
         // Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
-        .when(!vertical, |d| d.border_l_1())
+        .when(!vertical, |d| if turned { d.border_r_1() } else { d.border_l_1() })
         .when(vertical, |d| d.border_t_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
@@ -1266,6 +1276,7 @@ impl Render for RightIsland {
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
         let grown = super::grow_host::island_fade(self.mon, Kind::Right, cx);
         let fallback = fallback && grown.is_none();
+        let pal = pal.on_fill(fallback, true);
         // (the row stands on the panel's glass then, and takes the panel's tone; issue 4160)
         let pal = if grown.is_some() { super::panel::palette(cx) } else { pal };
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
@@ -1286,7 +1297,9 @@ impl Render for RightIsland {
             .detach();
         }
         let (mon, home) = (self.mon, self.mon.is_home());
-        let vertical = super::host::vertical(cx);
+        let vertical = super::host::tray_vertical(cx);
+        // (the row the other way round; its clicks and tips look at it in the mirror: `spot_at`, `own_anchor`, `status_hit`)
+        let turned = super::host::tray_mirrored(cx);
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
         let badge = super::notif_state::badge(cx);
@@ -1318,11 +1331,11 @@ impl Render for RightIsland {
         let clock = v_flex()
             .id("dock-clock")
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
-            .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
+            .when(!vertical, |d| before(d, if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k, turned).w(px(plan::clock_width(&self.lines) * k)))
             .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
             .h(px(clock_h * k))
             .px(px(plan::CLOCK_PAD / 2.0 * k))
-            .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())
+            .when(!vertical, |d| if turned { d.items_start() } else { d.items_end() }).when(vertical, |d| d.items_center())
             .justify_center()
             .rounded(px(8. * k))
             .cursor_pointer()
@@ -1343,7 +1356,7 @@ impl Render for RightIsland {
         // colour stands where it would land (as in the tray strip beside them).
         let dragged = self.status_press.as_ref().filter(|p| p.press.dragging).map(|p| (p.which, p.target));
         let status_row = (!buttons.is_empty()).then(|| {
-            let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col());
+            let mut row = h_flex().relative().flex_shrink_0().items_center().when(turned, |d| d.flex_row_reverse()).when(vertical, |d| d.flex_col());
             for (i, which) in buttons.iter().copied().enumerate() {
                 let button = match which {
                     Status::Eject => icon_button("dock-eject", L::Eject, pal, k).into_any_element(),
@@ -1360,7 +1373,7 @@ impl Render for RightIsland {
                 };
                 row = row.child(
                     div()
-                        .when(!vertical, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k))).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(!vertical, |d| before(d, if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k, turned)).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
                         .when(dragged.is_some_and(|(w, _)| w == which), |d| d.opacity(0.35))
                         .id(("dock-status", i))
                         .on_hover(cx.listener(move |me, on: &bool, _, cx| me.own_hover(OwnTip::Status(which), *on, cx)))
@@ -1388,7 +1401,7 @@ impl Render for RightIsland {
             {
                 let x = insert as f32 * (plan::BUTTON + plan::RIGHT_GAP) - plan::RIGHT_GAP / 2.0;
                 let accent: Hsla = gpui::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
-                row = row.child(div().absolute().when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
+                row = row.child(div().absolute().when(!vertical, |d| if turned { d.right(px(x * k - 1.0)) } else { d.left(px(x * k - 1.0)) }.top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
             }
             row
         });
@@ -1421,18 +1434,19 @@ impl Render for RightIsland {
                 .size_full()
                 .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
                 .items_center()
+                .when(turned, |d| d.flex_row_reverse())
                 .children(tray)
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)
                 .when(!buttons.is_empty(), |d| {
-                    d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+                    d.child(div().when(!vertical, |d| before(d, plan::RIGHT_SEP_GAP * k, turned).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
                 .child(clock)
                 .when(self.content.bell, |d| {
                     d.child(
                         div()
                             .id("dock-bell-tip")
-                            .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k))).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
+                            .when(!vertical, |d| before(d, plan::RIGHT_GAP * k, turned)).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Bell, *on, cx)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
                             .child(bell_button(pal, badge, k, move |cx| open_notifications(mon, cx))),
@@ -1447,7 +1461,7 @@ impl Render for RightIsland {
                                 super::tray_tip::press(cx);
                                 cx.stop_propagation();
                             })
-                            .child(show_desktop_strip(pal, k, vertical)),
+                            .child(show_desktop_strip(pal, k, vertical, turned)),
                     )
                 }),
         )
@@ -1455,13 +1469,13 @@ impl Render for RightIsland {
 }
 
 /// Classifies a hit control index on the home right island into its menu spot.
-/// The tray overflow chevron opens the full glass menu on right-click (`for_menu = true`) since it has no right-click action of its
+/// The tray overflow chevron opens the list of the tray icons on right-click (`for_menu = true`) since it has no right-click action of its
 /// own, while returning `None` for left double-clicks (`for_menu = false`) so rapidly toggling the overflow panel never triggers Show desktop.
 fn classify_home_hit(hit: usize, visible_tray: usize, has_chevron: bool, buttons: &[Status], for_menu: bool) -> Option<super::island_menu::Spot> {
     use super::island_menu::Spot;
     let cells = visible_tray + usize::from(has_chevron);
     match hit.checked_sub(cells) {
-        None => (for_menu && has_chevron && hit == visible_tray).then_some(Spot::Glass),
+        None => (for_menu && has_chevron && hit == visible_tray).then_some(Spot::TrayIcons),
         Some(i) if i < buttons.len() => Some(Spot::Status(buttons[i])),
         Some(i) if i == buttons.len() => Some(Spot::Clock),
         Some(i) if i == buttons.len() + 1 => Some(Spot::Bell),
@@ -1498,14 +1512,14 @@ mod tests {
     }
 
     #[test]
-    fn tray_chevron_opens_glass_menu_on_right_click_but_not_double_click_show_desktop() {
+    fn tray_chevron_lists_the_icons_on_right_click_but_not_double_click_show_desktop() {
         use super::Status;
         use super::super::island_menu::Spot;
         let buttons = [Status::Network, Status::Volume];
         // 2 visible tray icons (indices 0, 1) + chevron (index 2)
         assert_eq!(super::classify_home_hit(0, 2, true, &buttons, true), None, "tray icon keeps its own app menu");
         assert_eq!(super::classify_home_hit(1, 2, true, &buttons, true), None, "tray icon keeps its own app menu");
-        assert_eq!(super::classify_home_hit(2, 2, true, &buttons, true), Some(Spot::Glass), "chevron right-click opens full dock menu");
+        assert_eq!(super::classify_home_hit(2, 2, true, &buttons, true), Some(Spot::TrayIcons), "chevron right-click lists the tray icons");
         assert_eq!(super::classify_home_hit(2, 2, true, &buttons, false), None, "chevron double-click must not toggle show desktop");
         assert_eq!(super::classify_home_hit(3, 2, true, &buttons, true), Some(Spot::Status(Status::Network)));
         assert_eq!(super::classify_home_hit(4, 2, true, &buttons, true), Some(Spot::Status(Status::Volume)));

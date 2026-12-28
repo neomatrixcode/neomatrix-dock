@@ -240,7 +240,8 @@ fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
 fn room_of(basis: Basis) -> f32 {
     match basis.edge {
         DockEdge::Bottom => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
-        DockEdge::Right => basis.work.height() as f32 / basis.scale.max(0.01),
+        DockEdge::Top => room_above(-basis.glass.bottom, -basis.work.bottom, basis.scale, geo::GAP),
+        DockEdge::Right | DockEdge::Left => basis.work.height() as f32 / basis.scale.max(0.01),
     }
 }
 

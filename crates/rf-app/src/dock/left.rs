@@ -509,7 +509,7 @@ fn width_to_report(reported: f32, wanted: f32) -> Option<f32> {
     ((wanted - reported).abs() > 0.5).then_some(wanted)
 }
 
-fn picture_icon(p: WeatherPicture) -> L {
+pub(super) fn picture_icon(p: WeatherPicture) -> L {
     match p {
         WeatherPicture::Sun => L::Sun,
         WeatherPicture::Moon => L::Moon,
@@ -622,7 +622,7 @@ impl Render for LeftIsland {
         let typed = (super::host::active(cx) == self.mon).then(|| super::panel::typed_text(cx)).flatten();
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         // (while this row stands on the Start panel's grown glass it takes the panel's tone, not its own; issue 4160)
-        let pal = if super::grow_host::island_fade(self.mon, Kind::Left, cx).is_some() { super::panel::palette(cx) } else { pal };
+        let pal = if super::grow_host::island_fade(self.mon, Kind::Left, cx).is_some() { super::panel::palette(cx) } else { pal.on_fill(fallback, false) };
         let pressed = pal.pressed_fill().hsla();
         // (a button held down on the search field: a plate stronger than the hover's, so that the press can be seen)
         let plate = pal.press_plate().hsla();

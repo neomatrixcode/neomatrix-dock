@@ -992,7 +992,7 @@ mod folder_tests {
     use super::*;
 
     fn pin(id: &str, folder: Option<&str>) -> Pin {
-        Pin { id: id.into(), name: id.into(), folder: folder.map(String::from) }
+        Pin { id: id.into(), name: id.into(), folder: folder.map(String::from), group: None }
     }
 
     #[test]
@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     fn pin(id: &str) -> Pin {
-        Pin { id: id.into(), name: id.into(), folder: None }
+        Pin { id: id.into(), name: id.into(), folder: None, group: None }
     }
 
     fn ids(v: &[Pin]) -> Vec<&str> {
@@ -1305,6 +1305,7 @@ mod tests {
             version: 1,
             seeded: true,
             pins: vec![pin("D"), pin("GONE"), pin("B"), pin("a"), pin("GONE2"), pin("c")],
+            ..Default::default()
         };
         let shown = shown_in(&file, &apps);
         let resolved: Vec<&str> = file.resolve(&apps).into_iter().map(|(_, p)| p.id.as_str()).collect();

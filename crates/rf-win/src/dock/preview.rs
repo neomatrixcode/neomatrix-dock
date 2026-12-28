@@ -226,7 +226,10 @@ pub const ICON_GROW: f32 = 8.0;
 /// The gap above the glass at a dock size (`dock` is the size factor, 1.0 the default): the growth of the icons scales with the dock,
 /// the 8 px beyond it do not (they are the pop-up's own distance from what it comes from).
 pub fn icon_gap(dock: f32) -> f32 {
-    icon_gap_with(dock, f32::from_bits(MAGNIFY_PEAK.load(std::sync::atomic::Ordering::Relaxed)))
+    let over = super::layout::headroom() - super::layout::HEADROOM;
+    let peak = f32::from_bits(MAGNIFY_PEAK.load(std::sync::atomic::Ordering::Relaxed));
+    // (icons bigger than the usual ones reach that much further over the glass)
+    icon_gap_with(dock, peak) + if peak > 1.0 { over * super::size::sane(dock) } else { 0.0 }
 }
 
 /// The peak size factor of the icon under the pointer (Settings › Dock: off / subtle / full), set by the app when the setting
@@ -270,6 +273,27 @@ pub fn beside_icon(icon_center: i32, glass_left: i32, size: (f32, f32), scale: f
     Rect::from_xywh(right - w, top, w, h)
 }
 
+/// Where a pop-up of `size` logical px of an icon stands, on whichever edge the dock is: inward from the glass, centred on the icon
+/// (`icon_center` runs along the edge), with the room an icon grows into left free. `glass_top`: the glass's inner side in the dock's
+/// own axes (`layout::edge_axes(glass, edge).top`).
+pub fn at_icon(edge: super::layout::DockEdge, icon_center: i32, glass_top: i32, size: (f32, f32), scale: f32, dock: f32, work: Rect) -> Rect {
+    use super::layout::{DockEdge, edge_axes, edge_back};
+    match edge {
+        DockEdge::Bottom => above_icon(icon_center, glass_top, size, scale, dock, work),
+        DockEdge::Right => beside_icon(icon_center, glass_top, size, scale, dock, work),
+        DockEdge::Top => edge_back(above_icon(icon_center, glass_top, size, scale, dock, edge_axes(work, edge)), edge),
+        DockEdge::Left => {
+            let turn = |r: Rect| Rect::new(-r.right, r.top, -r.left, r.bottom);
+            turn(beside_icon(icon_center, glass_top, size, scale, dock, turn(work)))
+        }
+    }
+}
+
+/// The height such a pop-up may have, logical px.
+pub fn icon_room(edge: super::layout::DockEdge, glass_top: i32, scale: f32, dock: f32, work: Rect) -> f32 {
+    if edge.vertical() { work.height() as f32 / scale.max(0.01) } else { room_above(glass_top, scale, dock, super::layout::edge_axes(work, edge)) }
+}
+
 /// The rectangle (device px, screen coordinates) of a menu of `size` logical px opened by a right click on a bottom dock's empty glass
 /// at `cursor`: as a context menu, its bottom left corner at the pointer, opening upward, or its bottom right corner there when it has
 /// no room on the pointer's right. Kept inside the monitor's `work` area sideways and at its top (a tall menu is cut to the room above
@@ -283,6 +307,22 @@ pub fn at_pointer(cursor: (i32, i32), size: (f32, f32), scale: f32, work: Rect) 
     let left = if cursor.0 + w <= work.right { cursor.0 } else { cursor.0 - w };
     let left = left.clamp(work.left, (work.right - w).max(work.left));
     Rect::from_xywh(left, bottom - h, w, h)
+}
+
+/// [`above_icon`] for an island that hangs from the screen's top: the pop-up stands under its glass, whose bottom edge is `glass_bottom`.
+pub fn below_icon(icon_center: i32, glass_bottom: i32, size: (f32, f32), scale: f32, work: Rect) -> Rect {
+    let top = glass_bottom + px(super::panel::GAP, scale);
+    let w = px(size.0, scale).clamp(1, work.width().max(1));
+    let h = px(size.1, scale).clamp(1, (work.bottom - top).max(1));
+    let left = (icon_center - w / 2).clamp(work.left, (work.right - w).max(work.left));
+    Rect::from_xywh(left, top, w, h)
+}
+
+/// [`at_pointer`] opening downward, for the empty glass of an island that hangs from the screen's top.
+pub fn at_pointer_down(cursor: (i32, i32), size: (f32, f32), scale: f32, work: Rect) -> Rect {
+    let up = at_pointer((cursor.0, work.bottom), size, scale, work);
+    let top = cursor.1.clamp(work.top, (work.bottom - 1).max(work.top));
+    Rect::from_xywh(up.left, top, up.width(), up.height().min(work.bottom - top))
 }
 
 /// The room above the dock's glass for a pop-up, logical px (what [`above_icon`] shortens a tall pop-up to).
@@ -524,6 +564,26 @@ pub fn to_device(r: [f32; 4], scale: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_icons_pop_up_opens_inward_from_every_edge() {
+        use super::super::layout::{DockEdge, edge_axes};
+        let work = Rect::new(0, 0, 2560, 1440);
+        for (edge, glass) in [
+            (DockEdge::Bottom, Rect::new(900, 1364, 1600, 1436)),
+            (DockEdge::Top, Rect::new(900, 4, 1600, 76)),
+            (DockEdge::Left, Rect::new(4, 400, 76, 1000)),
+            (DockEdge::Right, Rect::new(2484, 400, 2556, 1000)),
+        ] {
+            let top = edge_axes(glass, edge).top;
+            let r = at_icon(edge, 700, top, (300.0, 200.0), 1.0, 1.0, work);
+            assert_eq!((r.width(), r.height()), (300, 200), "{edge:?}: upright");
+            let l = edge_axes(r, edge);
+            assert_eq!((l.left + l.right) / 2, 700, "{edge:?}: on its icon");
+            assert_eq!(l.bottom, top - px(icon_gap(1.0), 1.0), "{edge:?}: clear of the icon that grows");
+            assert!(icon_room(edge, top, 1.0, 1.0, work) >= 1000.0);
+        }
+    }
 
     #[test]
     fn the_room_above_the_dock_follows_how_far_its_icons_grow() {

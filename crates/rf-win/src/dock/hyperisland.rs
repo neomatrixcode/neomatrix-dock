@@ -35,16 +35,20 @@ pub enum Activity {
     Transfer { title: String, fraction: Option<f32>, state: TransferState },
     /// A lock key was pressed: whether its lock is on now.
     LockKey { key: LockKey, on: bool },
+    /// Airplane mode went on or off.
+    Airplane { on: bool },
     /// All add-ons share one place, so a burst never fills the island.
     AddOn(notice::Notice),
 }
 
-/// The keys that lock something. (Insert has none: Windows keeps no overwrite state of its own, each program has its own.)
+/// The keys that lock something. (Insert only for the alerts beside Explorer, as ModernFlyouts has it: Windows flips a state for the key,
+/// but whether a program overwrites is the program's own business.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockKey {
     Caps,
     Num,
     Scroll,
+    Insert,
 }
 
 impl LockKey {
@@ -54,6 +58,7 @@ impl LockKey {
             0x14 => Some(LockKey::Caps),
             0x90 => Some(LockKey::Num),
             0x91 => Some(LockKey::Scroll),
+            0x2D => Some(LockKey::Insert),
             _ => None,
         }
     }
@@ -64,6 +69,7 @@ impl LockKey {
             LockKey::Caps => "Caps Lock",
             LockKey::Num => "Num Lock",
             LockKey::Scroll => "Scroll Lock",
+            LockKey::Insert => "Insert",
         }
     }
 }
@@ -89,6 +95,7 @@ pub enum Kind {
     Music,
     Transfer,
     LockKey,
+    Airplane,
     AddOn,
 }
 
@@ -104,14 +111,15 @@ impl Activity {
             Activity::Music { .. } => Kind::Music,
             Activity::Transfer { .. } => Kind::Transfer,
             Activity::LockKey { .. } => Kind::LockKey,
+            Activity::Airplane { .. } => Kind::Airplane,
             Activity::AddOn(_) => Kind::AddOn,
         }
     }
 
-    fn lifetime(&self) -> u64 {
+    fn lifetime(&self, stay: Option<u64>) -> u64 {
         match self {
             Activity::AddOn(n) => n.ms,
-            _ => duration_ms(self.kind()),
+            _ => stay.unwrap_or_else(|| duration_ms(self.kind())),
         }
     }
 }
@@ -119,7 +127,7 @@ impl Activity {
 /// How long an activity of `kind` stays after it last changed, in ms.
 pub fn duration_ms(kind: Kind) -> u64 {
     match kind {
-        Kind::Volume | Kind::Brightness | Kind::LockKey => 1500,
+        Kind::Volume | Kind::Brightness | Kind::LockKey | Kind::Airplane => 1500,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
         // (a running operation is updated about once a second, each time with its time again: it stays while it runs)
         Kind::Transfer => 3000,
@@ -156,6 +164,8 @@ pub struct Island {
     closed: bool,
     /// How many double clicks have brought the next activity round since the last news: after the last one comes "closed".
     turns: usize,
+    /// How long every alert stays, ms (`None`: each kind its own time). An add-on's notice says its own.
+    stay: Option<u64>,
 }
 
 impl Island {
@@ -163,12 +173,16 @@ impl Island {
         Island::default()
     }
 
+    pub fn set_stay(&mut self, ms: Option<u64>) {
+        self.stay = ms;
+    }
+
     /// `a` happened at `now_ms`: it takes the compact place (replacing one of its kind) and its time starts again.
     pub fn push(&mut self, a: Activity, now_ms: u64) {
         self.hover_notice(false, now_ms);
         let kind = a.kind();
         self.live.retain(|(x, _)| x.kind() != kind);
-        let until = now_ms + a.lifetime();
+        let until = now_ms + a.lifetime(self.stay);
         self.live.insert(0, (a, until));
         self.closed = false;
         self.turns = 0;
@@ -178,7 +192,7 @@ impl Island {
     /// to the front or opening an island the user closed; an activity of a kind not there yet is news, as [`Island::push`].
     pub fn update(&mut self, a: Activity, now_ms: u64) {
         let kind = a.kind();
-        let until = now_ms + a.lifetime();
+        let until = now_ms + a.lifetime(self.stay);
         match self.live.iter_mut().find(|(x, _)| x.kind() == kind) {
             Some(slot) => *slot = (a, until),
             None => self.push(a, now_ms),
@@ -297,7 +311,7 @@ impl Island {
             self.live.rotate_left(1);
             self.turns += 1;
         }
-        self.live[0].1 = self.live[0].1.max(now_ms + self.live[0].0.lifetime());
+        self.live[0].1 = self.live[0].1.max(now_ms + self.live[0].0.lifetime(self.stay));
     }
 
     /// The user's click: the compact activity opens and nothing times out until [`Island::collapse`].
@@ -313,8 +327,9 @@ impl Island {
             return;
         }
         self.expanded = false;
+        let stay = self.stay;
         for (a, until) in &mut self.live {
-            *until = now_ms + a.lifetime();
+            *until = now_ms + a.lifetime(stay);
         }
     }
 
@@ -365,7 +380,8 @@ pub fn compact_width(kind: Kind) -> f32 {
         Kind::Headset | Kind::Power | Kind::SafeToRemove => 240.0,
         Kind::Music => 320.0,
         Kind::Transfer | Kind::AddOn => 300.0,
-        Kind::LockKey => 180.0,
+        // ("Bloq Mayús Desactivado": the longest of the languages with a word for the state beside the name)
+        Kind::LockKey | Kind::Airplane => 232.0,
     }
 }
 
@@ -380,7 +396,7 @@ pub fn content_width(a: &Activity) -> f32 {
     // plate (24) + gaps and padding (8 + 10 + 16)
     let chrome = 58.0;
     let w = match a {
-        Activity::Volume { .. } | Activity::Brightness { .. } | Activity::LockKey { .. } => compact_width(a.kind()),
+        Activity::Volume { .. } | Activity::Brightness { .. } | Activity::LockKey { .. } | Activity::Airplane { .. } => compact_width(a.kind()),
         Activity::Language { code } => chrome + letters(code) * 9.0,
         Activity::Headset { name, battery } => chrome + letters(name) * 7.5 + battery.map_or(0.0, |_| 44.0),
         Activity::Power { percent, low, plugged } => chrome + if *plugged || *low { 92.0 } else { 46.0 } + percent.map_or(0.0, |_| 40.0),
@@ -398,7 +414,7 @@ pub fn content_width(a: &Activity) -> f32 {
 /// The expanded form's height for `kind`.
 pub fn expanded_height(kind: Kind) -> f32 {
     match kind {
-        Kind::Volume | Kind::Brightness | Kind::LockKey => 96.0,
+        Kind::Volume | Kind::Brightness | Kind::LockKey | Kind::Airplane => 96.0,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
         // (the words, the track's bar and the buttons)
         Kind::Music => 160.0,
@@ -513,9 +529,9 @@ mod tests {
     #[test]
     fn the_three_lock_keys_and_no_other() {
         assert_eq!([0x14, 0x90, 0x91].map(LockKey::of), [Some(LockKey::Caps), Some(LockKey::Num), Some(LockKey::Scroll)]);
-        assert_eq!(LockKey::of(0x2D), None, "Insert has no state to show");
+        assert_eq!(LockKey::of(0x2E), None, "Delete locks nothing");
         let a = Activity::LockKey { key: LockKey::Caps, on: true };
-        assert_eq!((a.kind(), content_width(&a), duration_ms(a.kind())), (Kind::LockKey, 180.0, 1500));
+        assert_eq!((a.kind(), content_width(&a), duration_ms(a.kind())), (Kind::LockKey, 232.0, 1500));
     }
 
     #[test]
@@ -667,5 +683,21 @@ mod tests {
         let a = rect_for(Form::Compact, Some(Kind::Volume), mid, 1.0, false);
         let b = rect_for(Form::CompactAndMinimal, Some(Kind::Volume), mid, 1.0, false);
         assert_eq!(b.width(), a.width() + 8 + 36);
+    }
+
+    #[test]
+    fn a_chosen_time_holds_for_every_alert_but_an_add_ons_and_goes_when_unset() {
+        let key = Activity::LockKey { key: LockKey::Insert, on: true };
+        let mut i = Island::new();
+        i.set_stay(Some(4000));
+        i.push(key.clone(), 0);
+        assert!(!i.tick(3999) && i.has_live());
+        assert!(i.tick(4000) && !i.has_live());
+        i.set_stay(None);
+        i.push(key, 5000);
+        assert!(i.tick(6500), "its own second and a half again");
+        let a = Activity::Airplane { on: true };
+        assert_eq!((a.kind(), content_width(&a), duration_ms(a.kind())), (Kind::Airplane, 232.0, 1500));
+        assert_eq!(LockKey::of(0x2D).map(LockKey::name), Some("Insert"));
     }
 }

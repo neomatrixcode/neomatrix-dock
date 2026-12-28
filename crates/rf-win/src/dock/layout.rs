@@ -45,12 +45,85 @@ impl Rect {
     }
 }
 
-/// Convert between screen coordinates and the dock's along-edge/inward axes.
-/// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
+/// From screen coordinates to the dock's own axes, in which every dock is one at the bottom: x runs along the edge (screen Y on the two
+/// sides, always from the top or the left) and y grows toward the edge. [`edge_back`] is the way back; only at the bottom, at the top
+/// and on the right are the two the same.
 pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => rect,
         DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        DockEdge::Top => Rect::new(rect.left, -rect.bottom, rect.right, -rect.top),
+        DockEdge::Left => Rect::new(rect.top, -rect.right, rect.bottom, -rect.left),
+    }
+}
+
+/// From the dock's own axes ([`edge_axes`]) to screen coordinates.
+pub fn edge_back(rect: Rect, edge: DockEdge) -> Rect {
+    match edge {
+        DockEdge::Bottom | DockEdge::Right | DockEdge::Top => edge_axes(rect, edge),
+        DockEdge::Left => Rect::new(-rect.bottom, rect.left, -rect.top, rect.right),
+    }
+}
+
+/// The pixel of the screen `p` in the dock's own axes: it is in `edge_axes(r, edge)` exactly when `p` is in `r`.
+pub fn edge_point((x, y): (i32, i32), edge: DockEdge) -> (i32, i32) {
+    match edge {
+        DockEdge::Bottom => (x, y),
+        DockEdge::Right => (y, x),
+        DockEdge::Top => (x, -1 - y),
+        DockEdge::Left => (y, -1 - x),
+    }
+}
+
+/// The dock's own axes inside a window that is `depth` deep from the screen's edge inward (its height, or its width on the two sides):
+/// a rectangle (x, y, w, h) of the window as it would be in a dock at the bottom.
+pub fn local_axes([x, y, w, h]: [f32; 4], edge: DockEdge, depth: f32) -> [f32; 4] {
+    match edge {
+        DockEdge::Bottom => [x, y, w, h],
+        DockEdge::Right => [y, x, h, w],
+        DockEdge::Top => [x, depth - y - h, w, h],
+        DockEdge::Left => [y, depth - x - w, h, w],
+    }
+}
+
+/// ... and back to the window's own coordinates.
+pub fn local_back([x, y, w, h]: [f32; 4], edge: DockEdge, depth: f32) -> [f32; 4] {
+    match edge {
+        DockEdge::Bottom => [x, y, w, h],
+        DockEdge::Right => [y, x, h, w],
+        DockEdge::Top => [x, depth - y - h, w, h],
+        DockEdge::Left => [depth - y - h, x, h, w],
+    }
+}
+
+/// A point of such a window in the dock's own axes.
+pub fn local_point((x, y): (f32, f32), edge: DockEdge, depth: f32) -> (f32, f32) {
+    match edge {
+        DockEdge::Bottom => (x, y),
+        DockEdge::Right => (y, x),
+        DockEdge::Top => (x, depth - y),
+        DockEdge::Left => (y, depth - x),
+    }
+}
+
+/// A window's margins (left, top, right, bottom) in the dock's own axes: the last one is on the side of the screen's edge.
+pub fn local_margins([l, t, r, b]: [f32; 4], edge: DockEdge) -> [f32; 4] {
+    match edge {
+        DockEdge::Bottom => [l, t, r, b],
+        DockEdge::Right => [t, l, b, r],
+        DockEdge::Top => [l, b, r, t],
+        DockEdge::Left => [t, r, b, l],
+    }
+}
+
+/// The edge of `monitor` a dock's band lies at (empty ones too).
+pub fn edge_of(band: Rect, monitor: Rect) -> DockEdge {
+    if band.width() < band.height() {
+        if band.left + band.right < monitor.left + monitor.right { DockEdge::Left } else { DockEdge::Right }
+    } else if band.top + band.bottom < monitor.top + monitor.bottom {
+        DockEdge::Top
+    } else {
+        DockEdge::Bottom
     }
 }
 
@@ -91,6 +164,42 @@ pub fn set_radius(r: f32) {
 pub const ICON_REST: f32 = 44.0;
 pub const DOCK_PADDING: f32 = 12.0;
 pub const ICON_GAP: f32 = 10.0;
+/// What the user chose for the middle island's icons, dock units (Settings > Dock): an icon's side and the gap after it on the full
+/// dock and on the thin one. The constants above are what they are when nothing was chosen.
+static ICON_DIMS: [std::sync::atomic::AtomicU32; 4] = [
+    std::sync::atomic::AtomicU32::new(0x4230_0000), // 44.0
+    std::sync::atomic::AtomicU32::new(0x4120_0000), // 10.0
+    std::sync::atomic::AtomicU32::new(0x41D0_0000), // 26.0
+    std::sync::atomic::AtomicU32::new(0xBF80_0000), // -1.0: the thin dock keeps the gaps it has
+];
+/// The least and the most of each of them. The biggest icon still fits, grown, the room the window keeps above the glass.
+pub const ICON_SIZES: (u8, u8) = (24, 54);
+pub const ICON_GAPS: (u8, u8) = (0, 40);
+pub const THIN_ICONS: (u8, u8) = (16, 36);
+
+fn icon_dim(i: usize) -> f32 {
+    f32::from_bits(ICON_DIMS[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+/// An icon's side at rest on the full dock.
+pub fn icon_rest() -> f32 { icon_dim(0) }
+/// The gap between two items of the full dock.
+pub fn icon_gap() -> f32 { icon_dim(1) }
+/// An icon's side on the thin dock: never more than on the full one, which the island's window is made for.
+pub fn thin_icon() -> f32 { icon_dim(2).min(icon_dim(0)) }
+/// The gap between two items of the thin dock, when one was chosen.
+pub fn thin_gap() -> Option<f32> { Some(icon_dim(3)).filter(|g| *g >= 0.0) }
+/// Sets them.
+pub fn set_icon_dims(icon: u8, gap: u8, thin_icon: u8, thin_gap: Option<u8>) {
+    let within = |v: u8, r: (u8, u8)| f32::from(v.clamp(r.0, r.1));
+    let all = [within(icon, ICON_SIZES), within(gap, ICON_GAPS), within(thin_icon, THIN_ICONS), thin_gap.map_or(-1.0, |g| within(g, ICON_GAPS))];
+    for (to, v) in ICON_DIMS.iter().zip(all) {
+        to.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+/// How far the icons' feet stand above the glass's lower edge on the full dock: the icons are centred across it.
+pub fn icon_foot(icon: f32) -> f32 { (MIDDLE_HEIGHT - icon) / 2.0 }
+/// [`HEADROOM`] for the chosen icon size: a bigger icon reaches further over the glass.
+pub fn headroom() -> f32 { HEADROOM + ((icon_rest() - ICON_REST) * 1.05).max(0.0) }
 /// Width of the thin separator in the middle island.
 pub const SEPARATOR_WIDTH: f32 = 1.0;
 /// What the application desktop toolbar reserves above the bottom of the work area: the middle island's height and a margin above
@@ -246,29 +355,29 @@ pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, si
 pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
     let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: edge_back(layout.left, edge),
+        middle: edge_back(layout.middle, edge),
+        right: edge_back(layout.right, edge),
     }
 }
 
 /// Place the three islands along an edge with an independent dock unit `side_scale` for the side islands.
-/// On `DockEdge::Right` with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
+/// On the two sides with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
 /// vertical content like the clock never gets squeezed into a narrow `SIDE_HEIGHT` column when `side_scale > scale`.
-/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
-/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
-/// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
+/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (a horizontal dock only; issue 2004).
+/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (a
+/// horizontal dock only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
-    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+    let side_base = if edge.vertical() && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
-    let at_least_middle = side_tall && edge != DockEdge::Right;
-    let bottom = edge == DockEdge::Bottom;
+    let at_least_middle = side_tall && !edge.vertical();
+    let bottom = !edge.vertical();
     let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: edge_back(layout.left, edge),
+        middle: edge_back(layout.middle, edge),
+        right: edge_back(layout.right, edge),
     }
 }
 
@@ -314,6 +423,33 @@ fn inflate_within(glass: Rect, left: i32, right: i32, top: i32, bottom: i32, mon
     }
 }
 
+/// Whether an island hangs from the top of the screen instead of standing at its bottom (the capsule's right island with
+/// `dock_capsule_tray_corner`): what opens from it opens downward then. Told from where it is, so nothing has to be handed along.
+pub fn hangs(glass: Rect, work: Rect) -> bool {
+    glass.height() > 0 && (glass.top - work.top) * 4 < work.bottom - glass.bottom
+}
+
+/// `r` seen in a mirror that stands in the middle of `glass` (the right island's row the other way round). Its own inverse.
+pub fn mirrored(r: Rect, glass: Rect) -> Rect {
+    Rect::new(glass.left + glass.right - r.right, r.top, glass.left + glass.right - r.left, r.bottom)
+}
+
+/// ... and a point of the screen: the pixel `mirrored` puts it on.
+pub fn mirrored_point(p: (i32, i32), glass: Rect) -> (i32, i32) {
+    (glass.left + glass.right - 1 - p.0, p.1)
+}
+
+/// The right island by itself in one of the screen's corners, away from the dock (device px): an island of the size `(w, h)` in the
+/// `left` or the right corner, at the `top` or the bottom.
+pub fn hung((w, h): (i32, i32), area: Rect, scale: f32, left: bool, top: bool) -> Rect {
+    let gap = px(HANG_GAP, scale);
+    let x = if left { area.left + gap } else { area.right - gap - w };
+    Rect::from_xywh(x, if top { area.top + gap } else { area.bottom - gap - h }, w, h)
+}
+
+/// How far the hanging island is from the screen's edges.
+pub const HANG_GAP: f32 = 6.0;
+
 /// The windows for these glass rectangles: every glass keeps `EDGE_MARGIN` around it (`SHADOW_MARGIN` with `shadow`; less where the
 /// screen ends), the middle one `HEADROOM` above it for the icons that grow out of it and `MIDDLE_RESERVE` more on the left and the
 /// right. The glass stays exactly where `islands` put it, so the gaps, the bottom margin and the band the toolbar reserves are
@@ -325,7 +461,7 @@ pub fn placements(islands: &Islands, monitor: Rect, scale: f32, shadow: bool) ->
     Placements { left: make(islands.left, edge, edge), middle: make(islands.middle, edge + reserve, head), right: make(islands.right, edge, edge) }
 }
 
-/// On the right edge, transparent headroom extends inward while the widening room runs vertically.
+/// On the other edges, transparent headroom extends inward while the widening room runs vertically.
 pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: bool, edge: DockEdge) -> Placements {
     let logical = Islands {
         left: edge_axes(islands.left, edge),
@@ -334,8 +470,8 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
     };
     let p = placements(&logical, edge_axes(monitor, edge), scale, shadow);
     let physical = |p: Placement| Placement {
-        window: edge_axes(p.window, edge),
-        glass: edge_axes(p.glass, edge),
+        window: edge_back(p.window, edge),
+        glass: edge_back(p.glass, edge),
     };
     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
 }
@@ -364,7 +500,7 @@ pub fn middle_width(icon_sizes: &[f32], separators: usize) -> f32 {
     if items == 0 {
         return 2.0 * DOCK_PADDING;
     }
-    2.0 * DOCK_PADDING + icon_sizes.iter().sum::<f32>() + separators as f32 * SEPARATOR_WIDTH + (items - 1) as f32 * ICON_GAP
+    2.0 * DOCK_PADDING + icon_sizes.iter().sum::<f32>() + separators as f32 * SEPARATOR_WIDTH + (items - 1) as f32 * icon_gap()
 }
 
 /// The band the application desktop toolbar asks for, device px thick.
@@ -383,12 +519,63 @@ pub fn placement_area(work: Rect, band: Option<Rect>, monitor: Rect) -> Rect {
 }
 
 pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edge: DockEdge) -> Rect {
-    edge_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
+    edge_back(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_edge_goes_to_the_docks_axes_and_back() {
+        let (mon, r) = (Rect::new(-1920, 100, 0, 1180), Rect::new(-1000, 300, -900, 350));
+        for edge in DockEdge::ALL {
+            let l = edge_axes(r, edge);
+            assert_eq!(edge_back(l, edge), r, "{edge:?}");
+            assert_eq!((l.width(), l.height()), if edge.vertical() { (50, 100) } else { (100, 50) });
+            for (p, inside) in [((-1000, 300), true), ((-901, 349), true), ((-900, 349), false), ((-901, 350), false), ((-1001, 300), false), ((-1000, 299), false)] {
+                let (x, y) = edge_point(p, edge);
+                assert_eq!(l.contains(x, y), inside, "{edge:?} {p:?}");
+            }
+            // the same rectangle inside a window
+            let (win, depth) = ([10.0, 20.0, 100.0, 50.0], if edge.vertical() { 300.0 } else { 200.0 });
+            assert_eq!(local_back(local_axes(win, edge, depth), edge, depth), win, "{edge:?}");
+        }
+        // the band at an edge ends at the screen's edge in the dock's axes, and is told by where it is
+        for (edge, band) in [
+            (DockEdge::Bottom, Rect::new(-1920, 1100, 0, 1180)),
+            (DockEdge::Top, Rect::new(-1920, 100, 0, 180)),
+            (DockEdge::Left, Rect::new(-1920, 100, -1840, 1180)),
+            (DockEdge::Right, Rect::new(-80, 100, 0, 1180)),
+        ] {
+            assert_eq!((edge_axes(band, edge).bottom, edge_axes(band, edge).height()), (edge_axes(mon, edge).bottom, 80), "{edge:?}");
+            assert_eq!(edge_of(band, mon), edge);
+        }
+    }
+
+    #[test]
+    fn the_dock_stands_against_each_edge_with_its_window_reaching_inward() {
+        let work = Rect::new(0, 0, 2560, 1440);
+        let w = Widths { left: 0.0, middle: 600.0, right: 0.0 };
+        for edge in DockEdge::ALL {
+            let i = islands_sized_on_edge(work, 1.0, 1.0, w, false, edge, false, None);
+            let p = placements_on_edge(&i, work, 1.0, false, edge).middle;
+            let [l, t, r, b] = p.margins();
+            let (gap, head) = (margin_bottom() as i32, WINDOW_HEADROOM as i32);
+            let (dist, inward) = match edge {
+                DockEdge::Bottom => (work.bottom - i.middle.bottom, t),
+                DockEdge::Top => (i.middle.top - work.top, b),
+                DockEdge::Left => (i.middle.left - work.left, r),
+                DockEdge::Right => (work.right - i.middle.right, l),
+            };
+            assert_eq!((dist, inward), (gap, head), "{edge:?}");
+            let m = local_margins(p.margins().map(|v| v as f32), edge);
+            assert_eq!((m[1], m[0]), (head as f32, EDGE_MARGIN + MIDDLE_RESERVE), "{edge:?}");
+            let depth = if edge.vertical() { p.window.width() } else { p.window.height() } as f32;
+            let g = local_axes(p.glass_in_window(), edge, depth);
+            assert_eq!((g[0], g[1], g[2], g[3]), (m[0], m[1], 600.0, MIDDLE_HEIGHT), "{edge:?}");
+        }
+    }
 
     const W: Widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
 

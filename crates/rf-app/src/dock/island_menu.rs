@@ -18,6 +18,8 @@
 //! on glass, activated (arrows, Home, End, Enter, Escape), put away on Escape, a click outside, another window in front, a full-screen
 //! application or a changed layout, and when a row was chosen.
 
+use rf_win::dock::widget::WidgetKind;
+use crate::settings::WidgetLook;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
-use rf_win::dock::layout::Rect;
+use rf_win::dock::layout::{DockEdge, Rect};
 use rf_win::dock::panel::{self as geo, CloseCause};
 use rf_win::dock::preview as place;
 use rf_win::dock::status_order::{self, Status};
@@ -34,7 +36,7 @@ use super::backdrop::IslandGlass;
 use super::host::{self, MonId};
 use super::popup_win;
 use crate::glass_watch::{self, PopupGlass};
-use crate::settings::DockMagnify;
+use crate::settings::{DockMagnify, TrayCorner};
 use crate::t;
 
 pub const WIDTH: f32 = 268.0;
@@ -58,6 +60,8 @@ const WATCH_EVERY: Duration = Duration::from_millis(50);
 pub enum Spot {
     /// The glass between and around the controls (or the "Show desktop" strip).
     Glass,
+    /// The chevron before the hidden tray icons: which of them stand on the island.
+    TrayIcons,
     Status(Status),
     Clock,
     Bell,
@@ -67,6 +71,7 @@ pub enum Spot {
     Downloads,
     /// Task Manager's icon on the middle island (PR #583's option).
     TaskManager,
+    Widget(WidgetKind),
 }
 
 /// A page of Windows' Settings (or Windows Security) a row opens.
@@ -110,6 +115,13 @@ pub enum Row {
     TrayTwoRows,
     /// Every tray icon stands in the strip: no cap, nothing waits in the hidden-icons panel.
     TrayAllIcons,
+    /// Opens the list of the tray icons, and one of them (its place in `MenuView::tray`), ticked while it stands on the island.
+    ChooseTrayIcons,
+    TrayIcon(u8),
+    /// The corner of the screen the capsule's island stands in, the one it is in ticked.
+    Corner(TrayCorner),
+    /// ... and its row the other way round.
+    MirrorTray,
     /// The dock's quick switches, ticked while on: hide it until the pointer comes, keep the icons where they are (no drag moves
     /// them), the apps' names under their icons.
     AutoHide,
@@ -128,8 +140,16 @@ pub enum Row {
     EmptyBin,
     /// The Downloads folder's row: open it.
     OpenDownloads,
+    /// How a widget looks, the look it has ticked; `Off` takes it away.
+    Widget(WidgetKind, WidgetLook),
     /// Hide the Recycle Bin or Downloads independently from the middle island, or turn Task Manager off there.
     HidePlace(rf_win::dock::Place),
+    /// The capsule's own rows: put a program or a file, a folder, or the web address on the clipboard into it; each place ticked while
+    /// it is shown.
+    AddFile,
+    AddFolder,
+    AddLink,
+    Place(rf_win::dock::Place),
     /// The IME mode button's rows with a Japanese IME: put the window's IME in a mode (the one it is in is ticked), and open the
     /// settings of one of the user's IMEs (the index into [`ImeMenu::tools`]).
     ImeMode(rf_win::inputlang::ImeMode),
@@ -154,6 +174,8 @@ pub enum Head {
     Dock,
     Magnify,
     Symbols,
+    TrayIcons,
+    Corner,
     /// The title of the input language's list, with its shortcut.
     Methods,
 }
@@ -197,6 +219,8 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
             // (the IME's mode is hidden with the input language: they go together)
             v.push(Item::Row(Row::Hide(if s == Status::ImeMode { Status::Language } else { s })));
         }
+        // (the icons themselves go in at opening: `tray_items`)
+        Spot::TrayIcons => {}
         Spot::Clock => v.push(Item::Row(Row::Page(Page::DateTime))),
         Spot::Bell => v.push(Item::Row(Row::Page(Page::Notifications))),
         Spot::RecycleBin => {
@@ -216,6 +240,12 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
             v.push(Item::Row(Row::TaskManager));
             v.push(Item::Separator);
             v.push(Item::Row(Row::HidePlace(rf_win::dock::Place::TaskManager)));
+        }
+        Spot::Widget(kind) => {
+            v.push(Item::Row(Row::Widget(kind, WidgetLook::Card)));
+            v.push(Item::Row(Row::Widget(kind, WidgetLook::Compact)));
+            v.push(Item::Separator);
+            v.push(Item::Row(Row::Widget(kind, WidgetLook::Off)));
         }
         Spot::Glass => {
             v.push(Item::Row(Row::TaskManager));
@@ -238,6 +268,7 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
                     v.push(Item::Row(Row::TrayCompact));
                     v.push(Item::Row(Row::TrayTwoRows));
                     v.push(Item::Row(Row::TrayAllIcons));
+                    v.push(Item::Row(Row::ChooseTrayIcons));
                 }
             }
         }
@@ -245,6 +276,76 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
     v.push(Item::Separator);
     v.push(Item::Row(Row::DockSettings));
     v
+}
+
+/// The list of the `n` tray icons there are now, each ticked while it stands on the island. Pure.
+pub fn tray_items(n: usize) -> Vec<Item> {
+    let mut v = vec![Item::Header(Head::TrayIcons)];
+    v.extend((0..n.min(MOST_TRAY_ICONS)).map(|i| Item::Row(Row::TrayIcon(i as u8))));
+    v.extend([Item::Separator, Item::Row(Row::TrayAllIcons), Item::Row(Row::TrayCompact)]);
+    v
+}
+
+/// Where the capsule's island stands. Pure.
+pub fn corner_items() -> Vec<Item> {
+    [Item::Separator, Item::Header(Head::Corner)].into_iter().chain(TrayCorner::ALL.map(|c| Item::Row(Row::Corner(c)))).chain([Item::Separator, Item::Row(Row::MirrorTray)]).collect()
+}
+
+/// More than these would not fit a small screen.
+const MOST_TRAY_ICONS: usize = 24;
+
+/// What puts something new into the capsule. In the places' menus too: little of the glass is left free between the icons.
+fn add_rows(link: bool) -> impl Iterator<Item = Item> {
+    [Row::AddFile, Row::AddFolder].into_iter().chain(link.then_some(Row::AddLink)).map(Item::Row)
+}
+
+/// What the capsule's glass offers before the usual rows (`link`: the clipboard holds a web address). Pure.
+pub fn capsule_items(link: bool) -> Vec<Item> {
+    use rf_win::dock::Place::*;
+    add_rows(link).chain([Item::Separator]).chain([Downloads, RecycleBin, TaskManager].map(|p| Item::Row(Row::Place(p)))).chain([Item::Separator]).collect()
+}
+
+/// The web address on the clipboard and its site's name.
+fn copied_address(cx: &App) -> Option<(String, String)> {
+    super::own_pins::web_address(&cx.read_from_clipboard()?.text()?)
+}
+
+fn place_shown(p: rf_win::dock::Place, s: &crate::settings::Settings) -> bool {
+    match p {
+        rf_win::dock::Place::RecycleBin => !s.dock_hide_recycle_bin,
+        rf_win::dock::Place::Downloads => !s.dock_hide_downloads,
+        rf_win::dock::Place::TaskManager => s.dock_show_task_manager,
+        rf_win::dock::Place::Start => true,
+    }
+}
+
+fn show_place(p: rf_win::dock::Place, show: bool, cx: &mut App) {
+    crate::settings::update(cx, move |s| match p {
+        rf_win::dock::Place::RecycleBin => s.dock_hide_recycle_bin = !show,
+        rf_win::dock::Place::Downloads => s.dock_hide_downloads = !show,
+        rf_win::dock::Place::TaskManager => s.dock_show_task_manager = show,
+        rf_win::dock::Place::Start => {}
+    });
+    if p == rf_win::dock::Place::RecycleBin {
+        super::bin_feed::on_settings(cx);
+    }
+}
+
+/// Asks for a file or a folder and puts it into the capsule.
+fn pick_and_add(folder: bool, cx: &mut App) {
+    use rf_win::dialogs::{Pick, pick};
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+    let title = t!("Add to the Dock").to_string();
+    rf_win::look::win::allow_any_foreground();
+    rf_win::sta::run(move |owner| {
+        let _ = tx.send(pick(owner, &title, if folder { Pick::Folder } else { Pick::File { filters: &[] } }));
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Some(path)) = rx.await {
+            let _ = cx.update(|cx| super::own_pins::add_paths(vec![path], None, cx));
+        }
+    })
+    .detach();
 }
 
 /// The menu's height, logical px.
@@ -354,6 +455,9 @@ struct Made {
     window: WindowId,
 }
 
+/// The scale, the work area, the edge of the island's glass the menu stands at, and whether it opens downward from it.
+type Basis = (f32, Rect, i32, bool, DockEdge);
+
 #[derive(Default)]
 struct MenuHost {
     made: Option<Made>,
@@ -361,7 +465,7 @@ struct MenuHost {
     serial: u64,
     rect: Rect,
     /// The scale, the work area and the island's glass top the menu was placed from.
-    basis: Option<(f32, Rect, i32)>,
+    basis: Option<Basis>,
     mon: Option<MonId>,
     kind: Option<host::Kind>,
     opened_at: Option<Instant>,
@@ -415,10 +519,14 @@ pub fn open(req: MenuRequest, cx: &mut App) {
 }
 
 /// What the menu is placed from: the island's monitor's scale and work area and the island's glass.
-fn basis_of(mon: MonId, kind: host::Kind, cx: &App) -> Option<(f32, Rect, i32)> {
+fn basis_of(mon: MonId, kind: host::Kind, cx: &App) -> Option<Basis> {
     let (scale, work) = host::monitor_work(cx)?;
     let glass = if kind == host::Kind::Middle { host::popup_glass_rect_on(mon, cx)? } else { host::current_glass_rect_on(mon, kind, cx)? };
-    Some((scale, work, if host::vertical(cx) { glass.left } else { glass.top }))
+    let edge = host::edge_of(kind, cx);
+    // (the capsule's island in a top corner, and every island of a dock at the top)
+    let below = !edge.vertical() && rf_win::dock::layout::hangs(glass, work);
+    let edge = if below { DockEdge::Top } else { edge };
+    Some((scale, work, rf_win::dock::layout::edge_axes(glass, edge).top, below, edge))
 }
 
 fn on_window_close(cx: &mut App) {
@@ -431,7 +539,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     }
     // (the pop-ups work on the monitor that was clicked)
     host::set_active(req.mon, cx);
-    let Some((scale, work, glass_top)) = basis_of(req.mon, req.kind, cx) else { return };
+    let Some((scale, work, glass_top, below, edge)) = basis_of(req.mon, req.kind, cx) else { return };
     let made = cx.try_global::<MenuHost>().and_then(|h| h.made.as_ref().map(|m| (m.handle, m.hwnd)));
     let (handle, hwnd) = match made {
         Some(m) => m,
@@ -456,12 +564,25 @@ fn open_now(req: MenuRequest, cx: &mut App) {
         p.opened_at = Some(Instant::now());
         p.been_front = false;
         p.mouse_was_down = geo::any_button_down();
-        p.basis = Some((scale, work, glass_top));
+        p.basis = Some((scale, work, glass_top, below, edge));
         p.mon = Some(req.mon);
         p.kind = Some(req.kind);
         p.serial
     };
     let mut items = items(req.spot, req.kind == host::Kind::Right, req.mon.is_home(), &req.offered, req.tray);
+    if host::capsule(cx) {
+        let link = copied_address(cx).is_some();
+        match req.spot {
+            Spot::Glass => drop(items.splice(0..0, capsule_items(link))),
+            Spot::RecycleBin | Spot::Downloads | Spot::TaskManager => items.extend([Item::Separator].into_iter().chain(add_rows(link))),
+            _ => {}
+        }
+    }
+    let tray = if req.spot == Spot::TrayIcons { super::tray_strip::listed(cx) } else { Vec::new() };
+    if req.spot == Spot::TrayIcons {
+        let corners = if host::capsule(cx) { corner_items() } else { Vec::new() };
+        items.splice(0..0, tray_items(tray.len()).into_iter().chain(corners));
+    }
     if req.spot == Spot::Glass && rf_win::engine_guard::shell_present() {
         items.push(Item::Row(Row::Quit));
     }
@@ -479,18 +600,21 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     }
     let (w, h) = (width(&items), height(&items));
     let ime = req.ime.clone();
-    let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, req.glass.clone(), cx));
+    let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, tray, req.glass.clone(), cx));
     let k = if req.kind == host::Kind::Middle { host::size_on(req.mon, cx) } else { host::side_size_on(req.mon, cx) };
     // (a right click on the empty glass of a bottom dock opens the menu at the pointer, as a context menu: placed above the glass as from
     // an icon, it stood the room an icon grows into and the pointer's height in the glass above the click, issue 2069)
-    let at_pointer = (req.spot == Spot::Glass && !host::vertical(cx)).then(geo::cursor).flatten();
-    let rect = if let Some(c) = at_pointer {
+    let at_pointer = (req.spot == Spot::Glass && !edge.vertical()).then(geo::cursor).flatten();
+    let rect = if below && let Some(c) = at_pointer {
+        place::at_pointer_down(c, (w, h), scale, work)
+    } else if below && req.kind != host::Kind::Middle {
+        // (nothing grows out of a side island: close under its glass)
+        place::below_icon(req.anchor_x.round() as i32, -glass_top, (w, h), scale, work)
+    } else if let Some(c) = at_pointer {
         place::at_pointer(c, (w, h), scale, work)
-    } else if host::vertical(cx) {
-        let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
-        place::beside_icon(y, glass_top, (w, h), scale, k, work)
     } else {
-        place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work)
+        let along = if edge.vertical() { geo::cursor().map(|(_, y)| y) } else { None };
+        place::at_icon(edge, along.unwrap_or(req.anchor_x.round() as i32), glass_top, (w, h), scale, k, work)
     };
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
@@ -601,6 +725,8 @@ pub struct MenuView {
     hot: Option<Row>,
     /// The IME's rows' window, mode and settings (`ImeMenu`), while the menu is the IME mode button's or the input language's list.
     ime: Option<ImeMenu>,
+    /// The tray icons of `Row::TrayIcon`.
+    tray: Vec<super::tray_strip::Listed>,
 }
 
 impl MenuView {
@@ -617,11 +743,13 @@ impl MenuView {
             items: Vec::new(),
             hot: None,
             ime: None,
+            tray: Vec::new(),
         }
     }
 
-    fn on_open(&mut self, items: Vec<Item>, ime: Option<ImeMenu>, island: Rc<RefCell<IslandGlass>>, cx: &mut Context<Self>) {
+    fn on_open(&mut self, items: Vec<Item>, ime: Option<ImeMenu>, tray: Vec<super::tray_strip::Listed>, island: Rc<RefCell<IslandGlass>>, cx: &mut Context<Self>) {
         self.items = items;
+        self.tray = tray;
         self.ime = ime;
         self.island = island;
         self.hot = None;
@@ -653,6 +781,7 @@ impl MenuView {
         self.popup = None;
         self._watch = None;
         self.items.clear();
+        self.tray.clear();
         self.hot = None;
         cx.notify();
     }
@@ -677,8 +806,46 @@ impl MenuView {
         if !self.live() {
             return;
         }
+        if let Row::TrayIcon(i) = row {
+            // (the menu stays: several are chosen in one go; the island is told outside this view's update)
+            if let Some(key) = self.tray.get(usize::from(i)).map(|t| t.key) {
+                let show = !super::tray_strip::on_island(key, cx);
+                let me = cx.entity();
+                cx.defer(move |cx| {
+                    super::tray_strip::show_icon(key, show, cx);
+                    me.update(cx, |_, cx| cx.notify());
+                });
+            }
+            return;
+        }
         let before = super::control::MenuSettings::of(cx.global::<crate::settings::Settings>());
         match row {
+            Row::TrayIcon(_) => {}
+            Row::Corner(c) => {
+                // (the Dock starts anew for it: the main app is told first, and the menu is given the time to go)
+                let mut told = cx.global::<crate::settings::Settings>().clone();
+                if told.dock_capsule_tray_corner != c {
+                    told.dock_capsule_tray_corner = c;
+                    super::control::tell_main_app(&told);
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 250)).await;
+                        cx.update(|cx| crate::settings::update(cx, move |st| st.dock_capsule_tray_corner = c));
+                    })
+                    .detach();
+                }
+            }
+            Row::ChooseTrayIcons => {
+                let made = cx.try_global::<MenuHost>().and_then(|h| h.mon.zip(h.kind));
+                if let (Some((mon, kind)), Some((x, _))) = (made, geo::cursor()) {
+                    let glass = self.island.clone();
+                    let req = MenuRequest { kind, spot: Spot::TrayIcons, mon, offered: Vec::new(), tray: true, anchor_x: x as f32, glass, ime: None };
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
+                        cx.update(|cx| open(req, cx));
+                    })
+                    .detach();
+                }
+            }
             Row::TaskManager => {
                 if crate::settings::dock_hypertask() {
                     // Wait for the menu to give up the foreground before opening HyperTask.
@@ -707,6 +874,7 @@ impl MenuView {
             Row::TrayCompact => crate::settings::update(cx, |st| st.dock_tray_compact = !st.dock_tray_compact),
             Row::TrayTwoRows => crate::settings::update(cx, |st| st.dock_tray_two_rows = !st.dock_tray_two_rows),
             Row::TrayAllIcons => crate::settings::update(cx, |st| st.dock_tray_all_icons = !st.dock_tray_all_icons),
+            Row::MirrorTray => crate::settings::update(cx, |st| st.dock_capsule_tray_mirror = !st.dock_capsule_tray_mirror),
             Row::AutoHide => crate::settings::update(cx, |st| st.dock_autohide = !st.dock_autohide),
             Row::LockIcons => crate::settings::update(cx, |st| st.dock_lock_icons = !st.dock_lock_icons),
             Row::Labels => crate::settings::update(cx, |st| st.dock_labels = !st.dock_labels),
@@ -731,14 +899,16 @@ impl MenuView {
                 rf_win::look::win::allow_any_foreground();
                 super::actions::open_place(rf_win::dock::Place::Downloads);
             }
-            Row::HidePlace(p) => {
-                crate::settings::update(cx, move |st| match p {
-                    rf_win::dock::Place::RecycleBin => st.dock_hide_recycle_bin = true,
-                    rf_win::dock::Place::Downloads => st.dock_hide_downloads = true,
-                    rf_win::dock::Place::TaskManager => st.dock_show_task_manager = false,
-                });
-                if p == rf_win::dock::Place::RecycleBin {
-                    super::bin_feed::on_settings(cx);
+            Row::Widget(kind, look) => crate::settings::update(cx, move |st| super::widgets::set_look(kind, st, look)),
+            Row::HidePlace(p) => show_place(p, false, cx),
+            Row::Place(p) => {
+                let show = !place_shown(p, cx.global::<crate::settings::Settings>());
+                show_place(p, show, cx);
+            }
+            Row::AddFile | Row::AddFolder => pick_and_add(row == Row::AddFolder, cx),
+            Row::AddLink => {
+                if let Some((address, site)) = copied_address(cx) {
+                    super::own_pins::add_address(address, site, cx);
                 }
             }
             Row::ImeMode(m) => {
@@ -842,10 +1012,14 @@ fn ticked(row: Row, cx: &App) -> Option<bool> {
         Row::TrayCompact => Some(st.is_some_and(|s| s.dock_tray_compact)),
         Row::TrayTwoRows => Some(st.is_some_and(|s| s.dock_tray_two_rows)),
         Row::TrayAllIcons => Some(st.is_some_and(|s| s.dock_tray_all_icons)),
+        Row::Corner(c) => Some(st.is_some_and(|s| s.dock_capsule_tray_corner == c)),
+        Row::MirrorTray => Some(st.is_some_and(|s| s.dock_capsule_tray_mirror)),
         Row::AutoHide => Some(st.is_some_and(|s| s.dock_autohide)),
         Row::LockIcons => Some(st.is_some_and(|s| s.dock_lock_icons)),
         Row::Labels => Some(st.is_some_and(|s| s.dock_labels)),
+        Row::Place(p) => Some(st.is_some_and(|s| place_shown(p, s))),
         Row::Magnify(m) => Some(st.is_some_and(|s| s.dock_magnify == m)),
+        Row::Widget(kind, look) if look != WidgetLook::Off => Some(st.is_some_and(|s| super::widgets::look_of(kind, s) == look)),
         _ => None,
     }
 }
@@ -860,6 +1034,11 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::TrayCompact => (None, t!("Sıkışık tepsi").to_string(), None),
         Row::TrayTwoRows => (None, t!("Tepsi iki satırda").to_string(), None),
         Row::TrayAllIcons => (None, t!("Tepsi simgelerinin tümü adada").to_string(), None),
+        Row::ChooseTrayIcons => (Some(L::Eye), t!("Show or hide tray icons…").to_string(), None),
+        // (its own name goes in at drawing: `MenuView::tray`)
+        Row::TrayIcon(_) => (None, String::new(), None),
+        Row::Corner(c) => (None, crate::dock_page::corner_name(c).to_string(), None),
+        Row::MirrorTray => (None, t!("Mirrored order").to_string(), None),
         Row::AutoHide => (None, t!("Dock'u otomatik gizle").to_string(), None),
         Row::LockIcons => (None, t!("Simgeleri kilitle").to_string(), None),
         Row::Labels => (None, t!("İkonların altında adlar").to_string(), None),
@@ -882,7 +1061,16 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::RestoreLastDeleted => (Some(L::Undo2), t!("Son silineni geri yükle").to_string(), None),
         Row::EmptyBin => (Some(L::Trash), t!("Geri Dönüşüm Kutusunu boşalt").to_string(), None),
         Row::OpenDownloads => (Some(L::SquareArrowOutUpRight), t!("Aç").to_string(), None),
+        Row::Widget(_, WidgetLook::Off) => (Some(L::EyeOff), t!("Hide this widget").to_string(), None),
+        Row::Widget(_, look) => (None, crate::dock_page::widget_look_name(look).to_string(), None),
         Row::HidePlace(_) => (Some(L::EyeOff), t!("Bu simgeyi gizle").to_string(), None),
+        Row::AddFile => (Some(L::Plus), t!("Add a program or a file…").to_string(), None),
+        Row::AddFolder => (Some(L::FolderPlus), t!("Add a folder…").to_string(), None),
+        Row::AddLink => (Some(L::Link), t!("Add the copied link").to_string(), None),
+        Row::Place(rf_win::dock::Place::RecycleBin) => (None, t!("Geri dönüşüm kutusu").to_string(), None),
+        Row::Place(rf_win::dock::Place::Downloads) => (None, t!("İndirilenler").to_string(), None),
+        Row::Place(rf_win::dock::Place::TaskManager) => (None, t!("Görev Yöneticisi").to_string(), None),
+        Row::Place(rf_win::dock::Place::Start) => (None, t!("Başlat").to_string(), None),
         Row::ImeMode(m) => (None, mode_name(m).to_string(), None),
         // (the IME's name goes in at drawing: `MenuView::ime`)
         Row::ImeSettings(_) => (Some(L::Settings), t!("{ime} ayarları").to_string(), None),
@@ -972,8 +1160,16 @@ impl Render for MenuView {
                     let (glyph, mut text_of, hint) = label(row);
                     let tick = match row {
                         Row::ImeMode(m) => Some(self.ime.as_ref().and_then(|i| i.target).is_some_and(|(_, now)| now == m)),
+                        Row::TrayIcon(i) => Some(self.tray.get(usize::from(i)).is_some_and(|t| super::tray_strip::on_island(t.key, cx))),
                         _ => ticked(row, cx),
                     };
+                    let mut picture = None;
+                    if let Row::TrayIcon(i) = row
+                        && let Some(t) = self.tray.get(usize::from(i))
+                    {
+                        text_of = t.name.clone();
+                        picture = Some(div().size(px(16.)).flex_shrink_0().when_some(t.picture.clone(), |d, p| d.child(gpui::img(p).size(px(16.)))));
+                    }
                     if let Row::ImeSettings(i) = row {
                         let name = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))).map_or("IME", |t| t.name.as_str());
                         text_of = text_of.replace("{ime}", name);
@@ -994,6 +1190,7 @@ impl Render for MenuView {
                         .cursor_pointer()
                         .when(self.hot == Some(row), move |d| d.bg(hover))
                         .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
+                        .children(picture)
                         .child(div().flex_1().min_w_0().truncate().child(text_of))
                         .when_some(hint, move |d, h| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(h)))
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
@@ -1013,6 +1210,8 @@ impl Render for MenuView {
                         Head::Dock => t!("Dock"),
                         Head::Magnify => t!("Simge büyütme"),
                         Head::Symbols => t!("Gösterilen simgeler"),
+                        Head::TrayIcons => t!("Tray icons on the island"),
+                        Head::Corner => t!("Corner of the clock and the tray icons"),
                         Head::Methods => t!("Klavye düzeni"),
                     })
                     .into_any_element(),
@@ -1048,10 +1247,29 @@ impl Render for MenuView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_list_of_tray_icons_has_a_row_for_each_and_the_switches_after_them() {
+        use super::{MOST_TRAY_ICONS, tray_items};
+        let r = rows(&tray_items(3));
+        assert_eq!(r, [Row::TrayIcon(0), Row::TrayIcon(1), Row::TrayIcon(2), Row::TrayAllIcons, Row::TrayCompact]);
+        assert_eq!(rows(&tray_items(100)).len(), MOST_TRAY_ICONS + 2);
+        assert!(rows(&items(Spot::Glass, true, true, &[], true)).contains(&Row::ChooseTrayIcons));
+        assert!(!rows(&items(Spot::Glass, true, true, &[], false)).contains(&Row::ChooseTrayIcons));
+    }
+
     use super::{DockMagnify, Item, PAD, Page, ROW_H, Row, SEPARATOR_H, Spot, Status, height, items, offered, step};
 
     fn rows(items: &[Item]) -> Vec<Row> {
         items.iter().filter_map(|i| if let Item::Row(r) = i { Some(*r) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_capsule_offers_the_link_only_when_one_is_copied() {
+        use super::capsule_items;
+        let has = |items: &[Item]| items.iter().any(|i| matches!(i, Item::Row(Row::AddLink)));
+        assert!(has(&capsule_items(true)) && !has(&capsule_items(false)));
+        assert!(matches!(capsule_items(false).first(), Some(Item::Row(Row::AddFile))));
+        assert!(matches!(capsule_items(false).last(), Some(Item::Separator)), "the usual rows follow");
     }
 
     #[test]

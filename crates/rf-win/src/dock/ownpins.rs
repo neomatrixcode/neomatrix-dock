@@ -313,6 +313,16 @@ impl PinFile {
         true
     }
 
+    /// Carries the pin added last to the island's `at`-th place (past the end: it stays where it is).
+    pub fn put_last_at(&mut self, at: usize, exists: impl Fn(&Path) -> bool) {
+        let place = self.alive_indices(exists).get(at).copied();
+        if let Some(place) = place.filter(|p| p + 1 < self.pins.len())
+            && let Some(pin) = self.pins.pop()
+        {
+            self.pins.insert(place, pin);
+        }
+    }
+
     /// Takes an app off the list. False when it was not on it.
     pub fn unpin(&mut self, app: &DockApp) -> bool {
         match self.find(app) {
@@ -1296,6 +1306,20 @@ mod relocate_tests {
         assert!(matches!(&f.pins[2].icon, IconRec::File { path } if path.ends_with("mine-gone.ico")), "a chosen picture that is away for now stays");
         assert_eq!(heal(&file_path), 0, "nothing more to repair");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_pin_goes_to_the_place_the_island_shows_it_at() {
+        use crate::dock::ownpins::{IconRec, LaunchRec, OwnPin, PinFile};
+        let pin = |n: &str| OwnPin { name: n.into(), aumid: None, exe: None, launch: LaunchRec::Link { path: PathBuf::from(format!(r"C:\p\{n}")) }, icon: IconRec::Shell { name: n.into() } };
+        let names = |f: &PinFile| f.pins.iter().map(|p| p.name.clone()).collect::<String>();
+        let there = |p: &Path| !p.ends_with("b");
+        for (at, want) in [(0, "nabc"), (1, "abnc"), (2, "abcn"), (9, "abcn")] {
+            let mut f = PinFile { pins: ["a", "b", "c"].map(pin).to_vec(), ..Default::default() };
+            assert!(f.pin_custom(pin("n")));
+            f.put_last_at(at, there);
+            assert_eq!(names(&f), want, "b's program is gone: the island does not show it, and it keeps its place");
+        }
     }
 
     #[test]

@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::model::IconSource;
+use super::pins::LinkFacts;
 
 const REFRESH_AFTER: Duration = Duration::from_secs(20);
 const SEARCH_DEPTH: usize = 4;
@@ -102,10 +104,20 @@ pub fn own_icon(shortcuts: &[StartMenuShortcut], program: &Path) -> Option<LinkI
     }
 }
 
+/// What the shortcuts said when they were last read, by file, with the file's time and size then. Opening a shortcut costs about a
+/// millisecond of the shell's work and a Start menu holds hundreds: read again every 20 seconds they were most of what a dock at rest
+/// used. A shortcut that was not written since says the same.
+type Read = HashMap<PathBuf, (Option<SystemTime>, u64, Option<LinkFacts>)>;
+
 fn rebuild() {
-    let mut found = Vec::new();
+    static READ: Mutex<Option<Read>> = Mutex::new(None);
+    let before = READ.lock().ok().and_then(|mut r| r.take()).unwrap_or_default();
+    let (mut found, mut now) = (Vec::new(), Read::new());
     for root in crate::apps_direct::start_menu_roots() {
-        collect(&root, SEARCH_DEPTH, &mut found);
+        collect(&root, SEARCH_DEPTH, &before, &mut now, &super::pins::read_link, &mut found);
+    }
+    if let Ok(mut r) = READ.lock() {
+        *r = Some(now);
     }
     if let Ok(mut ix) = index().lock() {
         ix.shortcuts = found;
@@ -114,21 +126,28 @@ fn rebuild() {
     }
 }
 
-fn collect(dir: &Path, depth: usize, found: &mut Vec<StartMenuShortcut>) {
+fn collect(dir: &Path, depth: usize, before: &Read, now: &mut Read, read: &dyn Fn(&Path) -> Option<LinkFacts>, found: &mut Vec<StartMenuShortcut>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
             if depth > 0 {
-                collect(&path, depth - 1, found);
+                collect(&path, depth - 1, before, now, read, found);
             }
             continue;
         }
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
             continue;
         }
-        let Some(facts) = super::pins::read_link(&path) else { continue };
+        // (from the folder's own listing: the file is not opened for it)
+        let (written, size) = entry.metadata().map_or((None, 0), |m| (m.modified().ok(), m.len()));
+        let facts = match before.get(&path) {
+            Some((w, s, Some(facts))) if written.is_some() && (*w, *s) == (written, size) => Some(facts.clone()),
+            _ => read(&path),
+        };
+        now.insert(path.clone(), (written, size, facts.clone()));
+        let Some(facts) = facts else { continue };
         found.push(StartMenuShortcut {
             target: facts.target.clone(),
             name: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -142,6 +161,36 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<StartMenuShortcut>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_is_opened_again_only_when_it_was_written() {
+        let root = std::env::temp_dir().join(format!("rf-linkicon-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (a, b) = (root.join("a.lnk"), root.join("sub").join("b.lnk"));
+        std::fs::write(&a, "1").unwrap();
+        std::fs::write(&b, "1").unwrap();
+        let opened = std::cell::Cell::new(0);
+        let read = |p: &Path| {
+            opened.set(opened.get() + 1);
+            Some(LinkFacts { target: p.with_extension("exe"), ..Default::default() })
+        };
+        let pass = |before: &Read| {
+            let (mut now, mut found) = (Read::new(), Vec::new());
+            collect(&root, 4, before, &mut now, &read, &mut found);
+            (now, found.len())
+        };
+        let (first, n) = pass(&Read::new());
+        assert_eq!((n, opened.get()), (2, 2));
+        let (second, n) = pass(&first);
+        assert_eq!((n, opened.get()), (2, 2), "nothing was written: nothing is opened");
+        std::fs::write(&a, "longer").unwrap();
+        let (third, n) = pass(&second);
+        assert_eq!((n, opened.get()), (2, 3), "only the one that was written");
+        std::fs::remove_file(&b).unwrap();
+        let (fourth, n) = pass(&third);
+        assert_eq!((n, fourth.len(), opened.get()), (1, 1, 3), "a deleted one is forgotten");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_shortcut_with_its_own_picture_names_it() {

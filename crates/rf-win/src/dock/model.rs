@@ -61,6 +61,8 @@ pub enum Place {
     RecycleBin,
     Downloads,
     TaskManager,
+    /// The Start icon of the capsule (`dock_capsule`), in front of the apps: drawn by the dock itself.
+    Start,
 }
 
 /// The Recycle Bin's picture for a state the caller knows (issue 887): the icon Windows keeps for "full" or "empty" under the bin's
@@ -90,6 +92,7 @@ impl Place {
                 None => IconSource::Shell("shell:Downloads".into()),
             },
             Place::TaskManager => IconSource::File(super::taskmgr::system_dir().join(super::taskmgr::PROGRAM)),
+            Place::Start => IconSource::Shell("rustyfiles:start".into()),
         }
     }
 
@@ -100,6 +103,7 @@ impl Place {
             Place::RecycleBin => "shell:RecycleBinFolder".into(),
             Place::Downloads => crate::known::KnownFolder::Downloads.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "shell:Downloads".into()),
             Place::TaskManager => "taskmgr".into(),
+            Place::Start => String::new(),
         }
     }
 }
@@ -159,6 +163,8 @@ pub enum DockItem {
     /// The thin line between the apps and the places.
     Separator,
     Place(Place),
+    /// A widget and how wide it is (`hover::Slot::Wide`).
+    Widget { kind: super::widget::WidgetKind, w: u16, thin: u16 },
 }
 
 /// What a click does.
@@ -506,7 +512,7 @@ impl HiddenPlaces {
             Place::RecycleBin => self.recycle_bin,
             Place::Downloads => self.downloads,
             // (Task Manager is gated only by its own switch, see `shape`.)
-            Place::TaskManager => false,
+            Place::TaskManager | Place::Start => false,
         }
     }
 }
@@ -538,7 +544,7 @@ pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, d
         .filter(|i| match i {
             DockItem::Place(p) => !hidden_places.hides(*p),
             DockItem::App(a) => !is_ignored(a),
-            DockItem::Separator => true,
+            DockItem::Separator | DockItem::Widget { .. } => true,
         })
         .collect();
     if !out.iter().any(|i| matches!(i, DockItem::Place(_))) {
@@ -594,7 +600,15 @@ pub fn keep_order(seen: &mut Vec<String>, groups: Vec<(String, Vec<Task>)>) -> V
 
 /// The `hover` slots of an item list: one per item, icons for apps and places, a separator for the line.
 pub fn slots(items: &[DockItem]) -> Vec<super::hover::Slot> {
-    items.iter().map(|i| if matches!(i, DockItem::Separator) { super::hover::Slot::Separator } else { super::hover::Slot::Icon }).collect()
+    use super::hover::Slot;
+    items
+        .iter()
+        .map(|i| match i {
+            DockItem::Separator => Slot::Separator,
+            DockItem::Widget { w, thin, .. } => Slot::Wide { w: *w, thin: *thin },
+            DockItem::App(_) | DockItem::Place(_) => Slot::Icon,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -620,6 +634,7 @@ mod shape_tests {
                 DockItem::App(a) => a.name.clone(),
                 DockItem::Separator => "|".into(),
                 DockItem::Place(p) => format!("{p:?}"),
+                DockItem::Widget { kind, .. } => format!("{kind:?}"),
             })
             .collect()
     }

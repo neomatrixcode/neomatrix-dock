@@ -506,7 +506,7 @@ impl DockSystem {
         let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         let band = edge_band().or(shared.band).or(own_band());
         // The active band may still belong to the previous edge during a change.
-        let edge = band.map_or(shared.edge, |b| if b.width() < b.height() { DockEdge::Right } else { DockEdge::Bottom });
+        let edge = band.map_or(shared.edge, |b| super::layout::edge_of(b, m.rect));
         Some((m, placement_area_on_edge(m.work, band, m.rect, edge)))
     }
 
@@ -855,20 +855,28 @@ fn secondary_taskbars() -> Vec<Rect> {
 /// stands across that monitor (its rectangle, shown or slid away, overlaps it along the edge). Any other cut (another program's
 /// toolbar) is kept. Pure.
 fn untrim_autohidden(asked: Rect, got: Rect, bars: &[Rect], edge: DockEdge) -> Rect {
-    let across = |b: &Rect| match edge {
-        DockEdge::Bottom => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
-        DockEdge::Right => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
+    use super::layout::{edge_axes, edge_back};
+    // (in the dock's own axes: the edge is at the bottom)
+    let (full, left) = (edge_axes(asked, edge), edge_axes(got, edge));
+    let cut = full.bottom - left.bottom;
+    let its = |b: &Rect| {
+        let b = edge_axes(*b, edge);
+        b.left < full.right && b.right > full.left && b.width() >= full.width() / 2 && (b.height() - cut).abs() <= 1
     };
-    let (cut, thick): (i32, fn(&Rect) -> i32) = match edge {
-        DockEdge::Bottom => (asked.bottom - got.bottom, |b| b.bottom - b.top),
-        DockEdge::Right => (asked.right - got.right, |b| b.right - b.left),
-    };
-    if cut <= 0 || !bars.iter().any(|b| across(b) && (thick(b) - cut).abs() <= 1) {
+    if cut <= 0 || !bars.iter().any(its) {
         return got;
     }
+    edge_back(Rect { bottom: full.bottom, ..left }, edge)
+}
+
+/// The edge as `ABM_QUERYPOS` and `ABM_SETPOS` name it.
+fn bar_edge(edge: DockEdge) -> u32 {
+    use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
     match edge {
-        DockEdge::Bottom => Rect::new(got.left, got.top, got.right, asked.bottom),
-        DockEdge::Right => Rect::new(got.left, got.top, asked.right, got.bottom),
+        DockEdge::Bottom => ABE_BOTTOM,
+        DockEdge::Right => ABE_RIGHT,
+        DockEdge::Top => ABE_TOP,
+        DockEdge::Left => ABE_LEFT,
     }
 }
 
@@ -910,10 +918,7 @@ impl AppBarCalls for RealBar {
 
     fn query(&mut self, edge: Rect) -> Rect {
         let mut d = bar_data(self.hwnd);
-        d.uEdge = match self.edge {
-            DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
-            DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
-        };
+        d.uEdge = bar_edge(self.edge);
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
         let got = rect_of(d.rc);
@@ -929,10 +934,7 @@ impl AppBarCalls for RealBar {
 
     fn set_pos(&mut self, rc: Rect) {
         let mut d = bar_data(self.hwnd);
-        d.uEdge = match self.edge {
-            DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
-            DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
-        };
+        d.uEdge = bar_edge(self.edge);
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };
     }

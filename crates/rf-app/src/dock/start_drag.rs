@@ -58,6 +58,8 @@ pub(super) enum Picked {
     Rec { path: PathBuf },
     /// A folder tile of the pinned grid (issue 88): it moves in the grid only.
     Folder { name: String, slot: usize },
+    /// A group of the layout of blocks, by its title.
+    Group { group: usize, name: String },
 }
 
 impl Picked {
@@ -66,14 +68,14 @@ impl Picked {
             Picked::Pin { .. } => Item::Pinned,
             Picked::Listed { .. } => Item::Listed,
             Picked::Rec { .. } => Item::Recommended,
-            Picked::Folder { .. } => Item::Folder,
+            Picked::Folder { .. } | Picked::Group { .. } => Item::Folder,
         }
     }
 
     fn app(&self) -> Option<&AppEntry> {
         match self {
             Picked::Pin { app, .. } | Picked::Listed { app } => Some(app),
-            Picked::Rec { .. } | Picked::Folder { .. } => None,
+            Picked::Rec { .. } | Picked::Folder { .. } | Picked::Group { .. } => None,
         }
     }
 
@@ -154,6 +156,11 @@ pub(super) struct DragState {
 }
 
 impl DragState {
+    /// What is in the hand, and where the pointer is.
+    pub(super) fn held(&self) -> Option<(&Picked, Point<Pixels>)> {
+        self.carry.as_ref().map(|c| (&c.picked, c.pos))
+    }
+
     /// The system's loop is over (or never answered): the panel's own drag state is free again and the island is no longer watched.
     fn end_hand_over(&mut self) {
         self.handed_over = false;
@@ -319,8 +326,9 @@ impl StartView {
     /// The rectangles a point is judged by. The grid is there only while the home page shows it.
     fn drag_scene(&self, window: &Window, cx: &App) -> Scene {
         let size = window.viewport_size();
-        let grid = if self.page == Page::Home && self.query.trim().is_empty() { self.grid_box() } else { None };
-        Scene { viewport: (f32::from(size.width), f32::from(size.height)), grid, island: host::visible_glass_rect(Kind::Middle, cx), left: host::visible_glass_rect(Kind::Left, cx) }
+        // (the other layout has its own places, `blocks_goal`)
+        let grid = if !self.blocks.on && self.page == Page::Home && self.query.trim().is_empty() { self.grid_box() } else { None };
+        Scene { viewport: (f32::from(size.width), f32::from(size.height)), grid, island: host::visible_glass_rect(Kind::Middle, cx), left: host::visible_glass_rect(Kind::Left, cx).filter(|_| !host::capsule(cx)) }
     }
 
     // ------------------------------------------------------------------ drawing: the probes
@@ -368,7 +376,7 @@ impl StartView {
     /// it is known (a pinned tile).
     pub(super) fn drag_press(&mut self, picked: Picked, at: Point<Pixels>, tile_origin: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         // (before the pins have been read a reorder would write over a list that is still to come)
-        let ready = self.live() && !self.drag_active() && (!matches!(picked, Picked::Pin { .. } | Picked::Folder { .. }) || self.pins_loaded) && self.app_menu.is_none() && self.power == PowerMenu::Closed;
+        let ready = self.live() && !self.drag_active() && (!matches!(picked, Picked::Pin { .. } | Picked::Folder { .. } | Picked::Group { .. }) || self.pins_loaded) && self.app_menu.is_none() && self.power == PowerMenu::Closed;
         if !ready {
             self.drag.press = None;
             return;
@@ -635,6 +643,9 @@ impl StartView {
             self.commit_group(from, onto, cx);
             return;
         }
+        if at == Where::Panel && self.blocks_drop(&c.picked, ev.position, cx) {
+            return;
+        }
         let system_ok = c.shortcut.may_leave();
         match rules::drop_for(c.picked.item(), at, c.picked.slot(), system_ok) {
             rules::Drop::Reorder { to } => {
@@ -812,6 +823,10 @@ impl StartView {
                     .opacity(0.95)
                     .into_any_element(),
             );
+        }
+        if let Picked::Group { name, .. } = &picked {
+            let bar = h_flex().absolute().left(left).top(top).h(px(GHOST_ROW.1)).px(px(12.)).gap_2().items_center().rounded(px(8.)).bg(pal.pressed_fill().hsla());
+            return Some(bar.child(Icon::new(L::GripVertical).size(px(14.)).text_color(pal.text().hsla())).child(name.clone()).into_any_element());
         }
         let app = picked.app()?.clone();
         let ghost = match picked {

@@ -206,12 +206,16 @@ pub mod dock_page {
     pub(crate) fn opacity_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
         div().into_any_element()
     }
+    pub(crate) fn steps_sliders(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> Vec<(&'static str, AnyElement)> {
+        Vec::new()
+    }
     pub fn page(
         _p: &crate::theme::Palette,
         _s: &crate::settings::Settings,
         _size_slider: Option<AnyElement>,
         _side_card: Option<AnyElement>,
         _opacity_slider: Option<AnyElement>,
+        _steps: Vec<(&'static str, AnyElement)>,
     ) -> Vec<AnyElement> {
         Vec::new()
     }
@@ -354,7 +358,7 @@ pub mod update_splash {
 pub mod installer {
     use gpui::*;
     pub const APP_ID: &str = "com.rustyfiles.linux";
-    pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+    pub const REPO: &str = "https://github.com/neomatrixcode/neomatrix-dock";
     pub const DONATE: &str = "https://www.buymeacoffee.com/ozerguzel";
     pub const IMPORTANT_MARK: &str = "<!-- rustyfiles: important -->";
     pub fn window_app_id() -> &'static str { APP_ID }

@@ -12,7 +12,7 @@ use velopack::sources::{GithubSource, UpdateSource};
 use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
-pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+pub const REPO: &str = "https://github.com/neomatrixcode/neomatrix-dock";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
@@ -821,7 +821,7 @@ pub fn ask_first_start(cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         let Some(dialogs) = asks.await else { return };
         let _ = cx.update(|cx| {
-            let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+            let Some(w) = cx.active_window().or_else(|| crate::workspace::any_window(cx)) else { return };
             let _ = w.update(cx, |_, window, cx| first_start_question(dialogs, window, cx));
         });
     })

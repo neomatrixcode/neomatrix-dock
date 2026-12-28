@@ -187,7 +187,7 @@ pub fn squeeze(mon: MonId, cx: &App) -> Squeeze {
 /// islands (`dock_middle_low`) always does: it never grows, so the room left between its icons for the magnified ones stayed empty
 /// for good (the user, 2026-12-21: "in this mode only, no such gaps between the icons").
 pub fn compact_wanted(s: &Settings) -> bool {
-    s.dock_compact_when_thin || s.dock_middle_low
+    s.dock_compact_when_thin || s.dock_middle_low || s.dock_thin_icon_gap.is_some()
 }
 
 pub fn keep_thin_on_hover(mon: MonId, cx: &App) -> bool {
@@ -243,8 +243,8 @@ pub fn picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32, 
         .iter()
         .zip(&full.items)
         .map(|(s, &(x, w))| match s {
-            Slot::Icon => {
-                let w2 = w * sq.icon;
+            Slot::Icon | Slot::Wide { .. } => {
+                let w2 = s.squeezed(w, sq.icon, sq.grow);
                 (x + (w - w2) / 2.0, w2)
             }
             Slot::Separator => (x, w),
@@ -452,7 +452,16 @@ pub fn layout_applied(cx: &mut App) {
 
 fn zone_now(mon: MonId, cx: &App) -> Option<Zone> {
     let full = host::visible_glass_rect_on(mon, Kind::Middle, cx)?;
-    let (left, right) = (host::visible_glass_rect_on(mon, Kind::Left, cx)?, host::visible_glass_rect_on(mon, Kind::Right, cx)?);
+    // (an island that is not there takes no room: with the middle one's own glass in its place the pointer on the dock never counted as
+    // near, and the thin capsule grew only for an app's preview)
+    let none = rf_win::dock::layout::Rect::default();
+    let side = |kind| host::visible_glass_rect_on(mon, kind, cx).filter(|r| *r != full).unwrap_or(none);
+    // (the capsule's right island may stand in the left corner, or at another edge, where it is no part of the band)
+    let (left, right) = match host::tray_corner(cx) {
+        _ if host::tray_apart(cx) => (side(Kind::Left), none),
+        c if c.is_left() => (side(Kind::Right), none),
+        _ => (side(Kind::Left), side(Kind::Right)),
+    };
     let unit = host::dock_unit_on(mon, cx)?;
     let monitor = host::dock_monitors(cx).into_iter().find(|(id, _)| *id == mon)?.1.rect;
     let edge = host::dock_edge(cx);
@@ -602,7 +611,10 @@ fn sync_poller(cx: &mut App) {
 
 /// One look at the cursor and at what is open. Gives the time to the next look (ms); `None`: nothing more to look at.
 fn poll(cx: &mut App) -> Option<u64> {
-    let pointer = zoomwatch::pointer().map(|(x,y,down)| if host::vertical(cx) { (y,x,down) } else { (x,y,down) });
+    let pointer = zoomwatch::pointer().map(|(x, y, down)| {
+        let (x, y) = rf_win::dock::layout::edge_point((x, y), host::dock_edge(cx));
+        (x, y, down)
+    });
     let open = open_anything(cx);
     let active = host::active(cx);
     let h = me(cx)?;
@@ -873,7 +885,7 @@ mod tests {
                     assert!((a.0 + a.1 / 2.0 - (b.0 + b.1 / 2.0)).abs() < 1e-4, "the centre moved: {a:?} {b:?}");
                     assert!((b.1 - rf_win::dock::thin::THIN_ICON).abs() < 1e-4, "an icon is THIN_ICON units thin");
                 }
-                Slot::Separator => assert_eq!(a, b),
+                Slot::Separator | Slot::Wide { .. } => assert_eq!(a, b),
             }
         }
         // nothing sticks out of the thin glass, and the icons stand inside it

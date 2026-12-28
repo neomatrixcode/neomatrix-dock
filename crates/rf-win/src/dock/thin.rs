@@ -21,7 +21,7 @@
 
 use super::hover::Slot;
 use super::magnify::Frame;
-use super::layout::{ICON_REST, MIDDLE_HEIGHT, MIDDLE_RESERVE, Rect, SIDE_HEIGHT, margin_bottom, px};
+use super::layout::{ICON_REST, icon_foot, icon_gap, icon_rest, thin_gap, thin_icon, MIDDLE_HEIGHT, MIDDLE_RESERVE, Rect, SIDE_HEIGHT, margin_bottom, px};
 
 /// The thin dock's glass height: the side islands', so the three stand on one line and are one height.
 pub const THIN_HEIGHT: f32 = SIDE_HEIGHT;
@@ -37,7 +37,13 @@ pub fn thin_reserved_height() -> f32 { THIN_HEIGHT + 2.0 * margin_bottom() }
 /// it that grown icons reach into (`layout::HEADROOM`). It must hold everything the island's own pointer region can hold, or the
 /// island's mouse events ("on the dock: near") and the look at the cursor ("outside the zone: away") would contradict each other
 /// over the top of a grown icon. (It was counted from the band's margin until the margin became smaller than that reach.)
-pub const NEAR_ABOVE: f32 = MIDDLE_HEIGHT - THIN_HEIGHT + super::layout::HEADROOM;
+pub fn near_above() -> f32 { MIDDLE_HEIGHT - THIN_HEIGHT + super::layout::headroom() }
+/// How far the icons' feet stand above the glass's lower edge on the thin dock. The usual icon keeps the full dock's line; a bigger one
+/// comes down so that it stays inside the glass with its running mark under it, a smaller one goes up toward the middle.
+pub fn thin_foot() -> f32 {
+    let more = thin_icon() - THIN_ICON;
+    icon_foot(ICON_REST) - more * if more > 0.0 { 0.6 } else { 0.2 }
+}
 /// How far to each side of the thin glass the pointer still counts as near: the room the grown glass may widen into, so the whole of a
 /// widened glass is inside the zone.
 pub const NEAR_SIDE: f32 = MIDDLE_RESERVE;
@@ -76,6 +82,9 @@ pub struct Squeeze {
     pub glass_h: f32,
     /// What an icon's rest size is multiplied by (the icon keeps its centre).
     pub icon: f32,
+    /// How much each gap between two items gives up in the compact row, dock units (negative: it grows). Nothing unless the thin dock
+    /// has a gap of its own (`layout::thin_gap`).
+    pub gap: f32,
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -84,32 +93,50 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 impl Squeeze {
     /// The full dock.
-    pub const FULL: Squeeze = Squeeze { grow: 1.0, glass_h: MIDDLE_HEIGHT, icon: 1.0 };
+    pub const FULL: Squeeze = Squeeze { grow: 1.0, glass_h: MIDDLE_HEIGHT, icon: 1.0, gap: 0.0 };
 
     pub fn at(grow: f32) -> Squeeze {
         let g = grow.clamp(0.0, 1.0);
         if g >= 1.0 {
             return Squeeze::FULL;
         }
-        Squeeze { grow: g, glass_h: lerp(THIN_HEIGHT, MIDDLE_HEIGHT, g), icon: lerp(THIN_ICON / ICON_REST, 1.0, g) }
+        Squeeze { grow: g, glass_h: lerp(THIN_HEIGHT, MIDDLE_HEIGHT, g), icon: lerp(thin_icon() / icon_rest(), 1.0, g), gap: lerp(thin_gap().map_or(0.0, |t| icon_gap() - t), 0.0, g) }
     }
 
-    /// How much width the icons give back at this squeeze. Separators and gaps keep their existing widths.
+    /// How far the icons' feet stand above the glass's lower edge.
+    pub fn foot(&self) -> f32 {
+        if self.is_full() { icon_foot(icon_rest()) } else { lerp(thin_foot(), icon_foot(icon_rest()), self.grow) }
+    }
+
+    fn icons_give(&self, slots: &[Slot], spans: &[(f32, f32)]) -> f32 {
+        slots.iter().zip(spans).map(|(slot, &(_, w))| w - slot.squeezed(w, self.icon, self.grow)).sum()
+    }
+
+    /// What each gap of this row gives up: no gap goes below nothing, and gaps that grow take no more than the icons gave back, so the
+    /// row never gets wider than the full dock its window is made for.
+    fn gaps_give(&self, slots: &[Slot], spans: &[(f32, f32)]) -> Vec<f32> {
+        let n = spans.len().saturating_sub(1);
+        let most = if n > 0 { self.icons_give(slots, spans) / n as f32 } else { 0.0 };
+        spans.windows(2).map(|p| self.gap.min((p[1].0 - p[0].0 - p[0].1).max(0.0)).max(-most)).collect()
+    }
+
+    /// How much width the row gives back at this squeeze: its icons, and its gaps where the thin dock has its own.
     pub fn removed_width(&self, slots: &[Slot], spans: &[(f32, f32)]) -> f32 {
-        slots.iter().zip(spans).filter(|(slot, _)| **slot == Slot::Icon).map(|(_, &(_, w))| w * (1.0 - self.icon)).sum()
+        self.icons_give(slots, spans) + self.gaps_give(slots, spans).iter().sum::<f32>()
     }
 
-    /// Contract the row around its centre, preserving its gaps and edge padding even on a narrow display.
+    /// Contract the row around its centre, preserving its edge padding even on a narrow display.
     pub fn compact_frame(&self, frame: &Frame, slots: &[Slot]) -> Frame {
         if self.is_full() {
             return frame.clone();
         }
+        let gaps = self.gaps_give(slots, &frame.spans);
         let removed = self.removed_width(slots, &frame.spans);
         let mut shift = removed / 2.0;
-        let spans = frame.spans.iter().zip(slots).map(|(&(x, w), slot)| {
-            let next_w = if *slot == Slot::Icon { w * self.icon } else { w };
+        let spans = frame.spans.iter().zip(slots).enumerate().map(|(i, (&(x, w), slot))| {
+            let next_w = slot.squeezed(w, self.icon, self.grow);
             let next_x = x + shift;
-            shift -= w - next_w;
+            shift -= w - next_w + gaps.get(i).copied().unwrap_or(0.0);
             (next_x, next_w)
         }).collect();
         Frame { spans, left: frame.left + removed / 2.0, width: frame.width - removed }
@@ -214,7 +241,7 @@ pub fn zone(full: Rect, left: Rect, right: Rect, monitor: Rect, unit: f32) -> Zo
         left: (thin.left - side).max(monitor.left),
         right: (thin.right + side).min(monitor.right),
         // up to the top of the room a grown icon reaches into above the full glass
-        top: (thin.top - px(NEAR_ABOVE, unit)).max(monitor.top),
+        top: (thin.top - px(near_above(), unit)).max(monitor.top),
         bottom: monitor.bottom,
     };
     let enter = Rect { bottom: monitor.bottom, ..thin };
@@ -1081,7 +1108,7 @@ mod tests {
         assert!(z.contains(1280, 1437) && z.contains(1280, 1439));
         assert!(!z.contains(1280, 1440), "the monitor ends");
         // the full glass is 24 units higher than the thin one, and grown icons reach 12 more: all of that is near
-        assert_eq!(NEAR_ABOVE, 36.0);
+        assert_eq!(near_above(), 36.0);
         assert!(z.contains(1280, 1388 - 24) && z.contains(1280, 1388 - 36));
         assert!(!z.contains(1280, 1388 - 37), "37 units above the thin glass is beyond it");
         // whatever the island's own pointer region can hold is inside the zone (the top of an icon grown out of the full glass)
@@ -1209,6 +1236,46 @@ mod tests {
             WinFacts { has_owner: true, ..docked },
         ] {
             assert!(!counts_as_maximized(&f), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn a_gap_of_its_own_moves_the_thin_rows_icons_and_never_makes_it_wider_than_the_full_one() {
+        let slots = [Slot::Icon, Slot::Icon, Slot::Separator, Slot::Icon];
+        let rest = [(12.0, 44.0), (66.0, 44.0), (120.0, 1.0), (131.0, 44.0)];
+        let frame = Frame::at_rest(&rest, 187.0);
+        for (give, expect) in [(0.0, 10.0), (6.0, 4.0), (30.0, 0.0), (-8.0, 18.0), (-90.0, 28.0)] {
+            let sq = Squeeze { gap: give, ..Squeeze::at(0.0) };
+            let row = sq.compact_frame(&frame, &slots);
+            for pair in row.spans.windows(2) {
+                assert!((pair[1].0 - pair[0].0 - pair[0].1 - expect).abs() < 1e-3, "{give}: {row:?}");
+            }
+            assert!((row.spans[0].0 - row.left - 12.0).abs() < 1e-3, "{give}: {row:?}");
+            let (x, w) = row.spans[3];
+            assert!((row.left + row.width - x - w - 12.0).abs() < 1e-3 && row.width <= 187.0 + 1e-3, "{give}: {row:?}");
+            assert!((row.left + row.width / 2.0 - 93.5).abs() < 1e-3, "around the same centre");
+        }
+        assert_eq!((Squeeze::at(0.0).foot(), Squeeze::FULL.foot()), (14.0, 14.0));
+    }
+
+    #[test]
+    fn a_widget_is_as_wide_as_the_dock_is_and_the_row_stays_whole() {
+        use crate::dock::magnify;
+        let slots = [Slot::Icon, Slot::Wide { w: 200, thin: 120 }, Slot::Icon, Slot::Separator];
+        let sizes = [ICON_REST; 2];
+        let width = magnify::natural_width(&slots, &sizes);
+        let rest = magnify::fit(&slots, &sizes, width);
+        assert_eq!(rest[1].1, 200.0);
+        assert!((rest[3].0 + rest[3].1 + rest[0].0 - width).abs() < 0.01, "the padding is the same at both ends");
+        // the bell passes the widget by
+        let f = magnify::frame(&slots, &rest, width, rest[1].0 + 100.0, 1.0, magnify::Strength::Full, width + 200.0);
+        assert_eq!(f.spans[1].1, 200.0);
+        for (grow, w) in [(0.0, 120.0), (0.5, 160.0), (1.0, 200.0)] {
+            let sq = Squeeze::at(grow);
+            let c = sq.compact_frame(&Frame::at_rest(&rest, width), &slots);
+            assert!((c.spans[1].1 - w).abs() < 0.01, "{grow}: {}", c.spans[1].1);
+            assert!((c.width - (width - sq.removed_width(&slots, &rest))).abs() < 0.01);
+            assert!(c.spans.windows(2).all(|p| p[0].0 + p[0].1 <= p[1].0 + 0.01), "nothing overlaps");
         }
     }
 }

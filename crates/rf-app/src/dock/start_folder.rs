@@ -190,11 +190,9 @@ impl StartView {
         let Some(folder) = self.folder_at(f.tile).cloned() else { return Vec::new() };
         let input = f.input.clone();
         let (hover, border) = (pal.hover_fill().hsla(), pal.separator().hsla());
-        let dark = pal.mix < 0.5;
         // HyperGlass: the card is the glass's own wash, as the panel's menus over the glass are, and the grid under it fades out while it
         // is open (`render_home`) so that only the glass shows through; without the glass it is the plain panel
-        let plain = self.popup.as_ref().is_none_or(|g| g.fallback());
-        let fill = glass_watch::dock_panel_fill(dark, plain);
+        let fill = self.panel_fill(pal);
         let rows = folder.apps.len().div_ceil(FOLDER_COLS).max(1);
         let w = FOLDER_COLS as f32 * CELL_W + 2.0 * FOLDER_PAD;
         let room = (view_h - 2.0 * PAD - FOLDER_HEAD - 2.0 * FOLDER_PAD).max(page::TILE_H);

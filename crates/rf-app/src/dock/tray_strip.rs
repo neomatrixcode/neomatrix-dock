@@ -523,12 +523,13 @@ fn panel_limits(st: &TrayState, cx: &App) -> ts::OvfLimits {
 fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
-    let edge = host::dock_edge(cx);
+    let edge = host::edge_of(host::Kind::Right, cx).turn();
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
+    let turn = |r| if host::tray_mirrored(cx) { rf_win::dock::layout::mirrored(r, glass) } else { r };
     match src {
-        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect(glass, unit, j))),
-        Source::Chevron => st.lay.chevron.then(|| axes(ts::chevron_rect(glass, unit, st.lay.visible.len()))),
+        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(turn(ts::cell_rect(glass, unit, j)))),
+        Source::Chevron => st.lay.chevron.then(|| axes(turn(ts::chevron_rect(glass, unit, st.lay.visible.len())))),
         Source::Overflow(k) => {
             // the overflow panel is a window of its own: its cells are in the monitor's scale, not the dock's size
             let scale = host::home_work(cx)?.0;
@@ -582,14 +583,15 @@ pub fn report_rects(cx: &App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let Some(snap) = &st.snap else { return };
     let Some((glass, unit)) = glass_and_unit(cx) else { return };
-    let edge = host::dock_edge(cx);
+    let edge = host::edge_of(host::Kind::Right, cx).turn();
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
+    let turn = |r| if host::tray_mirrored(cx) { rf_win::dock::layout::mirrored(r, glass) } else { r };
     let mut rects: Vec<(IconKey, Rect)> = Vec::with_capacity(snap.icons.len());
     for (j, &i) in st.lay.visible.iter().enumerate() {
-        rects.push((snap.icons[i].key, axes(ts::cell_rect(glass, unit, j))));
+        rects.push((snap.icons[i].key, axes(turn(ts::cell_rect(glass, unit, j)))));
     }
-    let chevron = axes(ts::chevron_rect(glass, unit, st.lay.visible.len()));
+    let chevron = axes(turn(ts::chevron_rect(glass, unit, st.lay.visible.len())));
     for (k, &i) in st.lay.overflow.iter().enumerate() {
         let r = if overflow_rect(cx).is_some() { source_rect(Source::Overflow(k), cx).unwrap_or(chevron) } else { chevron };
         rects.push((snap.icons[i].key, r));
@@ -649,6 +651,8 @@ pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
             // Right-clicking the overflow chevron (or Shift+Right-clicking any tray icon) is handled by the right island to open the
             // dock's own menu rather than swallowed here.
             if src == Source::Chevron || e.modifiers.shift {
+                // (no tip over that menu)
+                super::tray_tip::press(cx);
                 return;
             }
             press(src, PointerButton::Right, e.click_count, cx);
@@ -674,7 +678,9 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
     let n = st.lay.visible.len();
     let dragging = st.drag.as_ref().map(|d| d.key);
     let target = st.drag.as_ref().map(|d| d.target);
-    let vertical = host::vertical(cx);
+    let vertical = host::tray_vertical(cx);
+    // (the row the other way round: every place is counted from the strip's right end)
+    let turned = host::tray_mirrored(cx);
     let shadow = super::icon_shadow::opacity(pal, cx);
     let mut row = div().id("tray-strip").relative().flex_shrink_0().when(!vertical, |d| d.w(px(st.lay.block_width() * k)).h(px(ts::strip_h() * k))).when(vertical, |d| d.h(px(st.lay.block_width() * k)).w(px(ts::strip_h() * k)));
     for (j, &i) in st.lay.visible.iter().enumerate() {
@@ -685,7 +691,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let cell = div()
             .id(("tray-cell", j))
             .absolute()
-            .when(!vertical, |d| d.left(px(bx * k)).top(px(by * k)).w(px(bw * k)).h(px(bh * k)))
+            .when(!vertical, |d| if turned { d.right(px(bx * k)) } else { d.left(px(bx * k)) }.top(px(by * k)).w(px(bw * k)).h(px(bh * k)))
             .when(vertical, |d| d.top(px(bx * k)).left(px(by * k)).h(px(bw * k)).w(px(bh * k)))
             .flex()
             .items_center()
@@ -712,7 +718,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         // (at the cell it goes before; after the last cell, at that cell's right edge)
         let [bx, by, bw, bh] = if drop_at < n { ts::cell_box(drop_at) } else { n.checked_sub(1).map(ts::cell_box).map_or([0.0, 0.0, 0.0, ts::CELL], |b| [b[0] + b[2], b[1], 0.0, b[3]]) };
         let _ = bw;
-        row = row.child(div().absolute().when(!vertical, |d| d.left(px(bx * k - 1.0)).top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
+        row = row.child(div().absolute().when(!vertical, |d| if turned { d.right(px(bx * k - 1.0)) } else { d.left(px(bx * k - 1.0)) }.top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
     }
     // (the chevron stands only while the overflow panel holds something: with every icon on the strip there is nothing behind it)
     if st.lay.chevron {
@@ -721,7 +727,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let chevron = div()
             .id("tray-chevron")
             .absolute()
-            .when(!vertical, |d| d.left(px(ts::chevron_x(n) * k)).top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
+            .when(!vertical, |d| if turned { d.right(px(ts::chevron_x(n) * k)) } else { d.left(px(ts::chevron_x(n) * k)) }.top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
             .when(vertical, |d| d.top(px(ts::chevron_x(n) * k)).left(px((ts::strip_h() - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
             .flex()
             .items_center()
@@ -738,7 +744,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
     Some(
         div()
             .flex()
-            .when(!vertical, |d| d.flex_row()).when(vertical, |d| d.flex_col())
+            .when(!vertical, |d| if turned { d.flex_row_reverse() } else { d.flex_row() }).when(vertical, |d| d.flex_col())
             .items_center()
             .flex_shrink_0()
             .child(row)
@@ -1027,14 +1033,59 @@ fn sync_tip_block(cx: &mut App) {
 fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
-    let edge = host::dock_edge(cx);
+    let edge = host::edge_of(host::Kind::Right, cx).turn();
     if edge == rf_win::dock::layout::DockEdge::Right {
         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {
             return Some(ts::drop_target(&Geometry { glass: Rect::new(0, 0, 0, 0), scale: unit, visible: st.lay.visible.len(), chevron: false, overflow: overflow_rect(cx) }, cursor));
         }
         return Some(ts::drop_target(&Geometry { glass: rf_win::dock::layout::edge_axes(glass, edge), scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, (cursor.1, cursor.0)));
     }
-    Some(ts::drop_target(&Geometry { glass, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: overflow_rect(cx) }, cursor))
+    let overflow = overflow_rect(cx);
+    // (the panel over the island is where it is; the row under it is looked at in the mirror)
+    let turned = host::tray_mirrored(cx) && !overflow.is_some_and(|r| r.contains(cursor.0, cursor.1));
+    let (overflow, cursor) = if turned { (None, rf_win::dock::layout::mirrored_point(cursor, glass)) } else { (overflow, cursor) };
+    Some(ts::drop_target(&Geometry { glass, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow }, cursor))
+}
+
+/// A tray icon as the island's menu lists it.
+#[derive(Clone)]
+pub struct Listed {
+    pub key: IconKey,
+    pub name: String,
+    pub picture: Option<Arc<RenderImage>>,
+}
+
+/// Every icon there is now, for the menu that shows and hides them: the island's first, then the hidden ones, each in its order.
+pub fn listed(cx: &App) -> Vec<Listed> {
+    let Some(st) = cx.try_global::<TrayState>() else { return Vec::new() };
+    st.arr
+        .strip()
+        .into_iter()
+        .chain(st.arr.hidden_list())
+        .filter_map(|i| st.icons().get(i))
+        .map(|i| {
+            let tip = rules::clean(&i.tip);
+            let first = tip.lines().next().unwrap_or("").trim();
+            let name = if first.is_empty() { i.id.program_name().unwrap_or("?") } else { first };
+            Listed { key: i.key, name: name.to_string(), picture: st.images.get(&i.key).map(|(_, img, _)| img.clone()) }
+        })
+        .collect()
+}
+
+/// Whether the user has this icon on the island (it may still wait behind the chevron when there is no room for it).
+pub fn on_island(key: IconKey, cx: &App) -> bool {
+    cx.try_global::<TrayState>().is_some_and(|st| st.index_of(key).is_some_and(|i| st.arr.hidden.get(i) == Some(&false)))
+}
+
+/// Puts the icon at the end of the island's row, or behind the chevron.
+pub fn show_icon(key: IconKey, show: bool, cx: &mut App) {
+    let Some(st) = cx.try_global::<TrayState>() else { return };
+    let Some(icon) = st.index_of(key) else { return };
+    let changed = cx.update_global::<TrayState, _>(|s, _| s.move_icon(icon, if show { Dest::Strip } else { Dest::Hidden }, usize::MAX));
+    if changed {
+        save_order(cx);
+        after_change(cx);
+    }
 }
 
 /// A dragged icon was let go on `target`: the order changes (and is written) when that moves something.
@@ -1218,6 +1269,14 @@ pub fn key_down(ev: &KeyDownEvent, cx: &mut App) -> bool {
     let Some(kb) = st.kb else { return false };
     let m = ev.keystroke.modifiers;
     let Some(key) = ts::nav_key(&ev.keystroke.key, m.shift, m.control, m.alt) else { return false };
+    // (the arrows go the way they point)
+    let key = match key {
+        ts::NavKey::Left if host::tray_mirrored(cx) => ts::NavKey::Right,
+        ts::NavKey::Right if host::tray_mirrored(cx) => ts::NavKey::Left,
+        ts::NavKey::Home if host::tray_mirrored(cx) => ts::NavKey::End,
+        ts::NavKey::End if host::tray_mirrored(cx) => ts::NavKey::Home,
+        key => key,
+    };
     let (visible, chevron) = (st.lay.visible.len(), st.lay.chevron);
     match ts::strip_nav(key, kb.cursor, visible, chevron) {
         StripOutcome::Stay => {}

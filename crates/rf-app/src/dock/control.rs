@@ -209,6 +209,8 @@ pub struct Keys {
     pub start_grow: bool,
     /// The Start panel's size (percent): read from the settings when the panel opens.
     pub start_size: u8,
+    /// Its layout and its place, read then too.
+    pub start_layout: (crate::settings::StartLayout, crate::settings::StartPlace),
     /// The dock's size: the islands, the icons and everything else change with it, so the running dock must read the file again.
     pub size: super::size_pref::DockSizePref,
     /// A dock on every monitor, and which dock shows which app: the running dock opens or closes the other monitors' docks and filters
@@ -225,6 +227,10 @@ pub struct Keys {
     /// The islands' corner radius: the running dock lays its islands out again.
     pub corner_radius: u8,
     pub edge_gap: u8,
+    /// The capsule (the dock starts anew for it) and what its Start icon opens.
+    /// Its right island's row the other way round: that island is drawn again.
+    pub tray_mirror: bool,
+    pub capsule: Option<([crate::settings::StartOpens; 4], String, bool, crate::settings::TrayCorner)>,
     /// The previews' size: read when a preview opens.
     pub preview_size: u8,
     /// Transparent desktop cover + shell-mode wallpaper host (issues #1310, #961, #332): must reach the running cover immediately.
@@ -239,6 +245,12 @@ pub struct Keys {
     pub window_title_size: u8,
     /// The Dock's text colour: the islands are drawn again with it.
     pub text_color: String,
+    /// The solid background's colours, the middle island's order and its icons' sizes and gaps.
+    pub fills: (String, bool, String),
+    pub fill_wallpaper: bool,
+    pub reversed: bool,
+    pub icon_dims: (u8, u8, u8, Option<u8>),
+    pub widgets: ([crate::settings::WidgetLook; 5], Vec<String>, String),
 }
 
 impl Keys {
@@ -274,6 +286,11 @@ impl Keys {
             battery_block: s.dock_battery_block,
             labels: s.dock_labels,
             text_color: s.dock_text_color.clone(),
+            fill_wallpaper: s.dock_fill_wallpaper,
+            fills: (s.dock_fill_color.clone(), s.dock_fill_same, s.dock_tray_fill_color.clone()),
+            reversed: s.dock_reversed,
+            icon_dims: (s.dock_icon_size, s.dock_icon_gap, s.dock_thin_icon_size, s.dock_thin_icon_gap),
+            widgets: { let (looks, places) = super::widgets::shape_of(s); (looks, places, s.dock_github_user.clone()) },
             pins_left: s.dock_pins_left,
             apps_left: s.dock_apps_left,
             left_centre: s.dock_left_centre.then_some(s.dock_left_centre_space),
@@ -294,6 +311,7 @@ impl Keys {
             start_app_overview: s.dock_start_app_overview,
             start_grow: s.dock_start_grow,
             start_size: s.dock_start_size,
+            start_layout: (s.dock_start_layout, s.dock_start_place),
             size: s.dock_size,
             all_monitors: s.dock_all_monitors,
             apps_where: s.dock_apps_where,
@@ -301,6 +319,8 @@ impl Keys {
             pins_main_only: s.dock_pins_main_only,
             shell: super::parts::run_flags(s),
             corner_radius: s.dock_corner_radius,
+            tray_mirror: s.dock_capsule_tray_mirror,
+            capsule: s.dock_capsule.then(|| ([s.dock_start_left, s.dock_start_middle, s.dock_start_right, s.dock_start_key], s.dock_start_icon.clone(), s.dock_capsule_tray, s.dock_capsule_tray_corner)),
             edge_gap: s.dock_edge_gap,
             preview_size: s.dock_preview_size,
             desktop_live_wallpaper: s.desktop_live_wallpaper,
@@ -539,6 +559,8 @@ pub struct MenuSettings {
     hide_recycle_bin: bool,
     hide_downloads: bool,
     show_task_manager: bool,
+    tray_corner: crate::settings::TrayCorner,
+    tray_mirror: bool,
 }
 
 impl MenuSettings {
@@ -556,6 +578,8 @@ impl MenuSettings {
             hide_recycle_bin: s.dock_hide_recycle_bin,
             hide_downloads: s.dock_hide_downloads,
             show_task_manager: s.dock_show_task_manager,
+            tray_corner: s.dock_capsule_tray_corner,
+            tray_mirror: s.dock_capsule_tray_mirror,
         }
     }
 
@@ -572,6 +596,8 @@ impl MenuSettings {
         s.dock_hide_recycle_bin = self.hide_recycle_bin;
         s.dock_hide_downloads = self.hide_downloads;
         s.dock_show_task_manager = self.show_task_manager;
+        s.dock_capsule_tray_corner = self.tray_corner;
+        s.dock_capsule_tray_mirror = self.tray_mirror;
     }
 
     pub fn encode(&self) -> String {
@@ -594,6 +620,12 @@ pub fn tell_main_app(s: &Settings) {
     std::thread::spawn(move || {
         let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &msg);
     });
+}
+
+/// Starts a dock that crashed again (`crate::pair`).
+pub fn start_again() -> bool {
+    let _one_at_a_time = BUSY.lock().unwrap_or_else(|p| p.into_inner());
+    !disabled_by_environment() && !is_running() && start_process().inspect_err(|e| log::warn!("dock: cannot start again: {e}")).is_ok()
 }
 
 /// At the start of the main rustyfiles: starts the dock when the setting is on (off the UI thread).
@@ -677,7 +709,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, emoji_panel: false, emoji_look: None, shell_clip_panel: false, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, battery_block: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false), shell: [false; 6], corner_radius: 24, edge_gap: 4, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, middle_low: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false }
+        Keys { reserve, tray_mirror: false, fills: (String::new(), true, String::new()), reversed: false, icon_dims: (44, 10, 26, None), widgets: Default::default(), fill_wallpaper: false, capsule: None, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, emoji_panel: false, emoji_look: None, shell_clip_panel: false, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, battery_block: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, start_layout: Default::default(), size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false), shell: [false; 6], corner_radius: 24, edge_gap: 4, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, middle_low: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false }
     }
 
     #[test]
@@ -723,6 +755,18 @@ mod tests {
             Settings { dock_window_title_size: 14, ..base.clone() },
             Settings { dock_clock_hide_date: true, ..base.clone() },
             Settings { dock_text_color: "#FFFFFF".into(), ..base.clone() },
+            Settings { dock_fill_color: "#102030".into(), ..base.clone() },
+            Settings { dock_fill_same: false, ..base.clone() },
+            Settings { dock_fill_wallpaper: true, ..base.clone() },
+            Settings { dock_tray_fill_color: "#102030".into(), ..base.clone() },
+            Settings { dock_reversed: true, ..base.clone() },
+            Settings { dock_icon_size: 40, ..base.clone() },
+            Settings { dock_widget_clock: crate::settings::WidgetLook::Card, ..base.clone() },
+            Settings { dock_widget_places: vec!["widget:clock".into()], ..base.clone() },
+            Settings { dock_github_user: "someone".into(), ..base.clone() },
+            Settings { dock_icon_gap: 4, ..base.clone() },
+            Settings { dock_thin_icon_size: 30, ..base.clone() },
+            Settings { dock_thin_icon_gap: Some(4), ..base.clone() },
             Settings { dock_maximized_backdrop: crate::settings::DockMaximizedBackdrop::Blur, ..base.clone() },
             Settings { dock_backdrop_always: true, ..base.clone() },
             Settings { dock_start_recommended: false, ..base.clone() },
@@ -730,6 +774,8 @@ mod tests {
             Settings { dock_start_app_overview: true, ..base.clone() },
             Settings { dock_start_grow: false, ..base.clone() },
             Settings { dock_start_size: 130, ..base.clone() },
+            Settings { dock_start_layout: crate::settings::StartLayout::Blocks, ..base.clone() },
+            Settings { dock_start_place: crate::settings::StartPlace::Middle, ..base.clone() },
             Settings { dock_size: crate::dock::size_pref::DockSizePref::from_permille(1400), ..base.clone() },
             Settings { dock_size: crate::dock::size_pref::DockSizePref::from_permille(1050), ..base.clone() },
             Settings { dock_weather_location: true, ..base.clone() },

@@ -170,7 +170,8 @@ impl HyperView {
     pub fn on_shown(&mut self, dark: bool, _window: &mut Window, cx: &mut Context<Self>) {
         self.shown = true;
         self.sent = None;
-        if self.popup.is_none() {
+        // (a solid background hides whatever is behind it: no glass is made for it, which copies the screen while it stands)
+        if self.popup.is_none() && !super::stand::solid(cx) {
             let (shape, radius) = super::capsule_now(cx).map_or(([0.0, 0.0, 1.0, 1.0], 0.5), |(r, _, s)| ([r[0] * s, r[1] * s, r[2] * s, r[3] * s], r[3] * s / 2.0));
             self.popup = Some(PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius));
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
@@ -262,6 +263,7 @@ fn icon_of(a: &Activity) -> L {
         Activity::Transfer { state: TransferState::Failed(_), .. } => L::CircleAlert,
         Activity::LockKey { on: true, .. } => L::Lock,
         Activity::LockKey { .. } => L::LockOpen,
+        Activity::Airplane { .. } => L::Plane,
         Activity::AddOn(n) => match n.icon {
             NoticeIcon::Check => L::CircleCheck,
             NoticeIcon::Copy => L::Copy,
@@ -294,9 +296,22 @@ fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
         Activity::Transfer { title, state: TransferState::Running, fraction: None } => (title.clone(), None, None),
         Activity::Transfer { title, state: TransferState::Done, .. } => (t!("Bitti").to_string(), Some(title.clone()), None),
         Activity::Transfer { title, state: TransferState::Failed(why), .. } => (title.clone(), Some(why.clone()), None),
-        Activity::LockKey { key, on } => (key.name().to_string(), Some(if *on { t!("Açık") } else { t!("Kapalı") }.to_string()), None),
+        Activity::LockKey { key, on } => (lock_name(*key), Some(if *on { t!("Açık") } else { t!("Kapalı") }.to_string()), None),
+        Activity::Airplane { on } => (t!("Uçak modu").to_string(), Some(if *on { t!("Açık") } else { t!("Kapalı") }.to_string()), None),
         Activity::AddOn(n) => (n.title.clone(), n.subtitle.clone(), None),
     }
+}
+
+/// What the key is called on the keyboard, in the reader's language.
+fn lock_name(key: rf_win::dock::hyperisland::LockKey) -> String {
+    use rf_win::dock::hyperisland::LockKey;
+    match key {
+        LockKey::Caps => t!("Caps Lock"),
+        LockKey::Num => t!("Num Lock"),
+        LockKey::Scroll => t!("Scroll Lock"),
+        LockKey::Insert => t!("Insert"),
+    }
+    .to_string()
 }
 
 /// The colours of the island, from the middle island's palette of the moment.
@@ -321,7 +336,7 @@ impl Render for HyperView {
         if moving {
             window.request_animation_frame();
         }
-        let Some(island) = super::super::host::island_glass(super::super::host::Kind::Middle, cx) else {
+        let Some(island) = super::stand::glass(cx) else {
             return div().size_full().into_any_element();
         };
         let (pal, _) = super::super::host::frame_palette(&island, window);
@@ -336,7 +351,11 @@ impl Render for HyperView {
             quiet: look.pal.text_secondary().hsla(),
             accent: look.accent,
             // (the capsule IS the glass now: a faint deepening of it, so the island reads as one object on any wallpaper)
-            capsule: if look.dark { gpui::black().opacity(0.28) } else { gpui::white().opacity(0.35) },
+            capsule: match super::stand::opacity(cx) {
+                Some(o) => super::super::look::Tint::new(if look.dark { 0x1C1C1E } else { 0xF5F5F7 }, o).hsla(),
+                None if look.dark => gpui::black().opacity(0.28),
+                None => gpui::white().opacity(0.35),
+            },
             track: look.pal.text_secondary().hsla().opacity(0.25),
         };
         let (form, compact, minimal) = super::model(cx).map_or((Form::Hidden, None, None), |m| (m.form(), m.compact().cloned(), m.minimal().cloned()));

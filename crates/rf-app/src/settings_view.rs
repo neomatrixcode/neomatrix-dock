@@ -523,7 +523,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
     (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::GeneralStartup, Sub::GeneralOps, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::Integration, Sub::Admin, Sub::ContextMenu, Sub::Diagnostics, Sub::Developer]),
     (Page::Look, &[Sub::LookWindow, Sub::LookContent, Sub::LookTypes]),
-    (Page::Dock, &[Sub::DockGeneral, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight]),
+    (Page::Dock, &[Sub::DockGeneral, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight, Sub::Flyouts, Sub::Taskbar]),
 ];
 
 /// The subs an old page gives rows to.
@@ -578,12 +578,13 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             let size = crate::dock::size_slider::control(p, s, cx);
             let side = crate::dock::side_card::card(p, s, cx);
             let opacity = crate::dock_page::opacity_slider(p, s, cx);
+            let steps = crate::dock_page::steps_sliders(p, s, cx);
             // a part of the dock that could not start tells the page so (a look in the background; not while the search builds pages)
             if !collecting() {
                 crate::dock::parts_status::poll(cx);
             }
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
-            crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
+            crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity), steps)
         }
         Page::Desktop => crate::desktop_page::page(p, s),
         Page::Layout => layout(p, s, cx),
@@ -7567,7 +7568,7 @@ enum PickTarget {
 /// time it closes no window of ours may count as active: asking only the active window lost the import question without a word
 /// (issue 2635). The clicked window is tried first and the others after it.
 fn notice_on(origin: AnyWindowHandle, title: &str, message: String, cx: &mut App) {
-    for w in [Some(origin), cx.active_window(), cx.windows().first().copied()].into_iter().flatten() {
+    for w in [Some(origin), cx.active_window(), crate::workspace::any_window(cx)].into_iter().flatten() {
         if w.update(cx, |_, window, cx| crate::prompt::notice(title.to_string(), message.clone(), window, cx)).is_ok() {
             return;
         }
@@ -7684,7 +7685,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                 // The question goes to the window the click came from first (issue 2635): after the file dialog closes there
                 // may be no active window, and the import then ended here without asking or saying anything.
                 let mut asked = None;
-                for w in [Some(origin), cx.active_window(), cx.windows().first().copied()].into_iter().flatten() {
+                for w in [Some(origin), cx.active_window(), crate::workspace::any_window(cx)].into_iter().flatten() {
                     let message = message.clone();
                     match w.update(cx, |_, window, cx| {
                         crate::prompt::pick_rich(
@@ -8095,7 +8096,7 @@ mod search_tests {
     fn noted_on_the_dock_page(s: &Settings, p: &Palette) -> Vec<Found> {
         COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
         COLLECT_AT.with(|a| a.set((Sub::DockGeneral, None)));
-        let _ = crate::dock_page::page(p, s, None, None, None);
+        let _ = crate::dock_page::page(p, s, None, None, None, Vec::new());
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
     }
 
@@ -8154,7 +8155,7 @@ mod search_tests {
                             assert!(matching(noted.clone(), word).iter().any(|f| f.title == e.title), "{} is not found by `{word}`", e.field);
                         }
                     }
-                    assert!(noted.iter().all(|f| matches!(f.sub, Sub::DockGeneral | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight)));
+                    assert!(noted.iter().all(|f| matches!(f.sub, Sub::DockGeneral | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::Flyouts | Sub::Taskbar)));
                 }
             }
         });

@@ -15,6 +15,7 @@
 
 pub(crate) mod open;
 pub(crate) mod sources;
+mod stand;
 mod view;
 
 use std::time::Duration;
@@ -26,7 +27,7 @@ use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
 
 use super::backdrop;
-use super::host::{self, Kind};
+use super::host;
 
 pub use view::HyperView;
 
@@ -79,12 +80,39 @@ fn hyper_mut(cx: &mut App) -> Option<&mut Hyper> {
 
 /// The settings were read (at the Dock's start, and whenever the file is read again): HyperIsland starts or stops with its switch.
 pub(crate) fn on_settings(cx: &mut App) {
-    let want = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland);
+    let want = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland && !(s.dock_capsule && s.flyouts_enabled));
     sources::set_lock_keys(cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_lock_keys));
     match (want, cx.has_global::<Hyper>()) {
         (true, false) => start(cx),
         (false, true) => stop(cx),
         _ => {}
+    }
+}
+
+/// The alerts beside Windows' own taskbar (the Dock off): they start or stop with their switch. Called in the main process only.
+pub fn sync_solo(cx: &mut App) {
+    let Some(s) = cx.try_global::<crate::settings::Settings>() else { return };
+    let want = s.flyouts_enabled && (!s.dock_enabled || s.dock_capsule);
+    let stay = (s.flyouts_stay > 0).then_some(u64::from(s.flyouts_stay) * 100);
+    sources::set_solo_parts(want.then(|| sources::Parts::of(s)));
+    match (want, stand::is_solo(cx)) {
+        (true, false) if !cx.has_global::<Hyper>() => {
+            stand::begin_solo(cx);
+            start(cx);
+            // (no window could be made: nothing may be left that keeps Windows' own box away)
+            if !cx.has_global::<Hyper>() {
+                stand::end_solo(cx);
+                sources::set_solo_parts(None);
+            }
+        }
+        (false, true) => {
+            stop(cx);
+            stand::end_solo(cx);
+        }
+        _ => {}
+    }
+    if want && let Some(h) = hyper_mut(cx) {
+        h.model.set_stay(stay);
     }
 }
 
@@ -101,8 +129,8 @@ fn start(cx: &mut App) {
     if cx.has_global::<Hyper>() {
         return;
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return };
-    let near = host::visible_glass_rect(Kind::Middle, cx).unwrap_or(Rect::new(0, 0, 1, 1));
+    let Some(scale) = stand::scale(cx) else { return };
+    let near = stand::anchor(cx).unwrap_or(Rect::new(0, 0, 1, 1));
     let Some(window) = super::popup_win::open_hidden(frame_size(), None, near, scale, |cx| apply(Event::Collapse, cx), |window, cx| HyperView::new(window, cx), cx) else {
         return;
     };
@@ -128,6 +156,11 @@ fn start(cx: &mut App) {
         h._sources = Some(started);
     }
     log::info!("hyperisland: started");
+}
+
+/// Whether `w` is HyperIsland's window.
+pub(crate) fn is_window(w: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<Hyper>().is_some_and(|h| h.window.window_id() == w.window_id())
 }
 
 /// Stops HyperIsland (the switch turned off, the Dock closing): the window goes.
@@ -205,10 +238,11 @@ pub fn apply(event: Event, cx: &mut App) {
 }
 
 /// The small pill on the island's top edge (or the monitor's bottom) the capsule grows out of and shrinks back into.
-fn seed_of(target: Rect, scale: f32) -> Rect {
+fn seed_of(target: Rect, scale: f32, from_top: bool) -> Rect {
     let w = (44.0 * scale).round() as i32;
     let cx = (target.left + target.right) / 2;
-    Rect::new(cx - w / 2, target.bottom, cx - w / 2 + w, target.bottom)
+    let y = if from_top { target.top } else { target.bottom };
+    Rect::new(cx - w / 2, y, cx - w / 2 + w, y)
 }
 
 /// Shows what the model says: rises, changes size, or shrinks back.
@@ -288,30 +322,31 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
             return;
         }
     }
+    stand::look_again(cx);
     // the monitor the user is looking at: the one of the window in front (unless a panel is open on another monitor's dock)
-    let docks: Vec<(host::MonId, Rect)> = host::dock_monitors(cx).into_iter().map(|(m, info)| (m, info.rect)).collect();
+    let docks: Vec<(host::MonId, Rect)> = stand::monitors(cx);
     let rects: Vec<Rect> = docks.iter().map(|(_, r)| *r).collect();
     let primary = docks.iter().find(|(m, _)| m.is_home()).or(docks.first()).map(|(_, r)| *r).unwrap_or(Rect::new(0, 0, 1, 1));
-    let target_mon = rules::target_monitor(rf_win::dock::fullscreen::foreground().map(|f| f.rect), &rects, primary);
+    let target_mon = rules::target_monitor(rf_win::dock::fullscreen::foreground().map(|f| f.rect).filter(|_| !stand::main_screen_only(cx)), &rects, primary);
     if let Some((mon, _)) = docks.iter().find(|(_, r)| *r == target_mon) {
-        host::claim_active(*mon, cx);
+        stand::claim(*mon, cx);
     }
-    let mon = host::active(cx);
-    let full_screen = host::is_fullscreen_on(mon, cx);
+    let mon = stand::active(cx);
+    let full_screen = stand::full_screen(mon, cx);
     if full_screen && rf_win::dock::fullscreen::exclusive_full_screen() {
         // (never over exclusive full screen: a game drawing straight to the screen would break or drop out of it; the times still run)
         schedule(cx);
         return;
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return };
+    let Some(scale) = stand::scale(cx) else { return };
     let anchor = if full_screen {
         docks.iter().find(|(m, _)| *m == mon).map_or(target_mon, |(_, r)| *r)
     } else {
-        let Some(glass) = host::visible_glass_rect(Kind::Middle, cx) else { return };
+        let Some(glass) = stand::anchor(cx) else { return };
         glass
     };
     if let Some(request) = request {
-        if host::island_glass(Kind::Middle, cx).is_none() {
+        if stand::glass(cx).is_none() {
             return;
         }
         let Some(notice) = request.accept() else { return };
@@ -321,17 +356,18 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
     let Some(a) = model.compact() else { return };
     // Borrow the expanded form's space for the button row without taking focus or freezing all timers.
     let size = if matches!(a, Activity::AddOn(n) if !n.actions.is_empty()) { Form::Expanded } else { model.form() };
-    let target = rules::rect_sized(size, a.kind(), rules::content_width(a), anchor, scale, full_screen);
+    let target = stand::target(size, rules::rect_sized(size, a.kind(), rules::content_width(a), anchor, scale, full_screen), cx, scale);
+    let from_top = stand::place(cx).is_some_and(|p| p.at_top());
     // the window: centred on the capsule's place, as large as the largest capsule, standing on the same bottom edge
     let (fw, fh) = frame_size();
     let (fw, fh) = ((fw * scale).round() as i32, (fh * scale).round() as i32);
     let mid = (target.left + target.right) / 2;
-    let frame = Rect::new(mid - fw / 2, target.bottom - fh, mid - fw / 2 + fw, target.bottom);
+    let frame = if from_top { Rect::new(mid - fw / 2, target.top, mid - fw / 2 + fw, target.top + fh) } else { Rect::new(mid - fw / 2, target.bottom - fh, mid - fw / 2 + fw, target.bottom) };
     let animate = crate::settings::animations();
     let Some(h) = hyper_mut(cx) else { return };
     let moved = h.mon.is_some_and(|m| m != mon);
     let rising = !shown || moved || closing;
-    let from = if rising && !(closing && !moved) { seed_of(target, scale) } else { h.motion.at(now) };
+    let from = if rising && !(closing && !moved) { seed_of(target, scale, from_top) } else { h.motion.at(now) };
     h.motion = if animate { Motion::new(from, target, now) } else { Motion::instant(from, target) };
     let place = h.frame != frame || !shown || moved;
     h.frame = frame;
@@ -343,7 +379,7 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
     let window = h.window;
     if place {
         let first = !shown || moved;
-        let dark = host::island_glass(Kind::Middle, cx).is_some_and(|i| i.borrow().dark());
+        let dark = stand::glass(cx).is_some_and(|i| i.borrow().dark());
         cx.spawn(async move |cx| {
             if first {
                 rf_win::window::set_dark_mode(hwnd, dark);
@@ -366,9 +402,10 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
 fn close(cx: &mut App) {
     let now = backdrop::now_ms();
     let animate = crate::settings::animations();
+    let from_top = stand::place(cx).is_some_and(|p| p.at_top());
     let Some(h) = hyper_mut(cx) else { return };
     let from = h.motion.at(now);
-    let seed = seed_of(from, h.scale);
+    let seed = seed_of(from, h.scale, from_top);
     h.motion = if animate { Motion::new(from, seed, now) } else { Motion::instant(from, seed) };
     h.closing = true;
     h.timer = None;

@@ -122,6 +122,10 @@ pub struct Cfg {
 /// asked here.
 pub fn config(id: PanelId, kind: Kind, cx: &App) -> Option<Cfg> {
     let s = cx.try_global::<Settings>()?;
+    // (the capsule has no island that could become the panel, but for the right one when it is asked for)
+    if s.dock_capsule && !(s.dock_capsule_tray && kind == Kind::Right) {
+        return None;
+    }
     stays_for(id, kind, s.dock_start_grow, s.dock_own_start).map(|stays| Cfg { kind, stays })
 }
 
@@ -199,12 +203,16 @@ fn resizes_on_a_spring(id: PanelId) -> bool {
 }
 
 /// Reserve clipped transparent headroom above the Control Centre so opening a detail (including spring overshoot) avoids a Win32 window resize (issue 3295).
-fn window_with_headroom(id: PanelId, grown: Rect, scale: f32, work_top: i32) -> Rect {
+/// (`hangs`: the glass grows down from the screen's top; the room is below it then)
+fn window_with_headroom(id: PanelId, grown: Rect, scale: f32, work: Rect, hangs: bool) -> Rect {
     if id != PanelId::CONTROL_CENTRE {
         return grown;
     }
     let room = layout::px(super::cc_model::detail_height(super::cc_model::DETAIL_USABLE_ROWS) + super::cc_model::GAP + 12.0, scale);
-    Rect::new(grown.left, (grown.top - room).max(work_top), grown.right, grown.bottom)
+    if hangs {
+        return Rect::new(grown.left, grown.top, grown.right, (grown.bottom + room).min(work.bottom.max(grown.bottom)));
+    }
+    Rect::new(grown.left, (grown.top - room).max(work.top), grown.right, grown.bottom)
 }
 
 #[derive(Default)]
@@ -327,7 +335,7 @@ pub fn fits(cfg: Cfg, island_glass: Rect, panel: Rect, scale: f32, cx: &App) -> 
     let kinds: Vec<Kind> = [Kind::Left, Kind::Middle, Kind::Right].into_iter().filter(|k| *k != cfg.kind).collect();
     // (an island with no glass rectangle yet is an empty one, which is no island)
     let others: Vec<Rect> = kinds.iter().map(|k| host::visible_glass_rect(*k, cx).unwrap_or_default()).collect();
-    match grow_panels::grown_if_clear(island_glass, panel, cfg_corner(cfg), &others, margin) {
+    match grow_panels::grown_if_clear(island_glass, panel, cfg_corner(cfg, host::tray_corner(cx).is_left()), &others, margin) {
         Ok(_) => true,
         Err(grow_panels::Blocked::CornerMoves) => {
             log::info!("dock: grow skipped: the panel is not lined up with its island's edge on this screen; it opens as an ordinary pop-up");
@@ -350,8 +358,9 @@ pub fn fits(cfg: Cfg, island_glass: Rect, panel: Rect, scale: f32, cx: &App) -> 
 }
 
 /// The corner of its island a panel's growth is anchored by.
-fn cfg_corner(cfg: Cfg) -> Corner {
+fn cfg_corner(cfg: Cfg, tray_left: bool) -> Corner {
     match cfg.kind {
+        Kind::Right if tray_left => Corner::BottomLeft,
         Kind::Right => Corner::BottomRight,
         Kind::Left | Kind::Middle => Corner::BottomLeft,
     }
@@ -387,8 +396,9 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_units));
     let animate = crate::settings::animations();
     let now = backdrop::now_ms();
-    let work_top = host::monitor_work(cx).map_or(grown.top, |(_, w)| w.top);
-    let base_window = window_with_headroom(p.id, grown, p.scale, work_top);
+    let work = host::monitor_work(cx).map_or(grown, |(_, w)| w);
+    let hangs = layout::hangs(p.island_glass, work);
+    let base_window = window_with_headroom(p.id, grown, p.scale, work, hangs);
     if let Some(g) = grow_mut(cx)
         && g.id == p.id
     {
@@ -410,7 +420,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         let mut resize_for = None;
         let held = |need: Rect, prev: Rect| {
             if p.id == PanelId::CONTROL_CENTRE {
-                Rect::new(need.left, prev.top.min(need.top), need.right, need.bottom)
+                Rect::new(need.left, if hangs { need.top } else { prev.top.min(need.top) }, need.right, if hangs { prev.bottom.max(need.bottom) } else { need.bottom })
             } else {
                 need
             }
@@ -859,6 +869,9 @@ pub fn view_frame(id: PanelId, cx: &mut App) -> Option<ViewFrame> {
             area[1] += d_top;
             area[3] -= d_top;
         }
+        if g.content.bottom == to.bottom {
+            area[3] += f.rect[1] + f.rect[3] - to.bottom as f32;
+        }
         area[2] = area[2].max(0.0);
         area[3] = area[3].max(0.0);
     }
@@ -872,7 +885,8 @@ pub fn view_frame(id: PanelId, cx: &mut App) -> Option<ViewFrame> {
         plain: wash.plain,
         extra_bottom: g.extra as f32 / scale,
         area: logical(area),
-        line_y: Some((g.spec.island.top - g.window.top) as f32 / scale),
+        // (an island that hangs from the screen's top has its row at the glass's top, and the panel under it)
+        line_y: Some((if g.content.top >= g.spec.island.bottom { g.spec.island.bottom } else { g.spec.island.top } - g.window.top) as f32 / scale),
         layout: g.head,
         moving,
     };
@@ -971,8 +985,9 @@ mod tests {
     fn a_panel_is_anchored_by_its_islands_corner_and_only_the_start_panel_gives_up_a_row() {
         let right = Cfg { kind: Kind::Right, stays: Stays::Row };
         let left = Cfg { kind: Kind::Left, stays: Stays::RowAndField };
-        assert_eq!(cfg_corner(right), Corner::BottomRight);
-        assert_eq!(cfg_corner(left), Corner::BottomLeft);
+        assert_eq!(cfg_corner(right, false), Corner::BottomRight);
+        assert_eq!(cfg_corner(right, true), Corner::BottomLeft);
+        assert_eq!(cfg_corner(left, false), Corner::BottomLeft);
         for size in [(360.0, 480.0), (340.0, 520.0), (380.0, 300.0), (136.0, 64.0)] {
             assert_eq!(panel_size(right, size), size, "the right island's panels keep the size they have");
         }

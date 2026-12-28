@@ -26,7 +26,7 @@ pub enum Signal {
     UserKey,
     /// The laptop panel's brightness is now this percentage.
     PanelBrightness(u32),
-    /// Caps Lock, Num Lock or Scroll Lock went down (its virtual-key code). Not a volume or media key.
+    /// Caps Lock, Num Lock, Scroll Lock or Insert went down (its virtual-key code). Not a volume or media key.
     LockKey(u16),
 }
 
@@ -37,9 +37,9 @@ pub fn is_user_key(vk: u16) -> bool {
     (0xAD..=0xB3).contains(&vk)
 }
 
-/// Whether a virtual-key code is Caps Lock (0x14), Num Lock (0x90) or Scroll Lock (0x91). Pure.
+/// Whether a virtual-key code is Caps Lock (0x14), Num Lock (0x90), Scroll Lock (0x91) or Insert (0x2D). Pure.
 pub fn is_lock_key(vk: u16) -> bool {
-    matches!(vk, 0x14 | 0x90 | 0x91)
+    matches!(vk, 0x14 | 0x90 | 0x91 | 0x2D)
 }
 
 /// Whether the lock of `vk` is on, asked from a thread of the caller's that has no keyboard focus.
@@ -286,7 +286,8 @@ mod tests {
         for vk in [0x14, 0x90, 0x91] {
             assert!(is_lock_key(vk) && !is_user_key(vk), "{vk:#x}");
         }
-        assert!(!is_lock_key(0x2D) && !is_lock_key(0xAF));
+        assert!(is_lock_key(0x2D) && !is_user_key(0x2D), "Insert");
+        assert!(!is_lock_key(0x2E) && !is_lock_key(0xAF));
     }
 
     #[test]

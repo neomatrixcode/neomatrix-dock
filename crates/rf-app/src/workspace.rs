@@ -1400,6 +1400,12 @@ pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
         .unwrap_or_default()
 }
 
+/// Any window that can show a question when none is active: not the alerts' own beside Windows' taskbar, which is there from the start
+/// (so the first of the list) and hidden: a question put into it was never seen.
+pub(crate) fn any_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.windows().into_iter().find(|w| !crate::dock::hyperisland::is_window(*w, cx))
+}
+
 /// The browser windows that draw a transfer strip or card. A picker window draws neither.
 pub(crate) fn browser_windows(cx: &App) -> Vec<AnyWindowHandle> {
     let open = cx.windows();
