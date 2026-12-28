@@ -1,0 +1,32 @@
+# neomatrix-dock's first settings: the Dock is on from the first start. Everything can be changed in Settings.
+dock_enabled = true
+dock_capsule = true
+dock_capsule_tray = true
+dock_capsule_tray_corner = "top-right"
+dock_opaque = true
+dock_fill_wallpaper = true
+dock_fill_same = false
+dock_hyperisland = true
+dock_autohide = true
+dock_autohide_windows = true
+dock_icon_size = 34
+dock_edge_gap = 16
+dock_magnify = "subtle"
+dock_side_same = false
+dock_side_size = 75
+dock_start_left = "ours"
+dock_start_middle = "ours"
+dock_start_right = "tools"
+dock_start_key = "windows"
+dock_start_layout = "blocks"
+dock_widget_music = "card"
+dock_widget_clock = "card"
+dock_widget_load = "card"
+dock_hide_recycle_bin = true
+dock_hide_downloads = true
+catch_explorer_windows = false
+directlook_enabled = false
+# (file names in the search: a switch in Settings; the index takes memory and a minute of work the first time)
+name_index = false
+auto_update = false
+show_whats_new = false

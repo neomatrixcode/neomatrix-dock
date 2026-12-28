@@ -31,11 +31,12 @@ neomatrix-dock reúne esas tareas en un programa nativo, con una sola página de
 
 | | |
 |---|---|
-| **63–70 MB** | de memoria privada en total, con cinco widgets activos |
+| **63–71 MB** | de RAM para el Dock, la isla, el menú Inicio y los widgets juntos |
 | **8–16 ms por segundo** | de procesador con el Dock a la vista y música sonando: alrededor del 1 % de un núcleo |
 | **0 hilos, 0 temporizadores** | para un widget apagado |
 
-<sub>Medido en un equipo: Ryzen 5 3600, RTX 4060, Windows 10 22H2, 2560×1440, en muestras de 30 segundos. En otros equipos variará.</sub>
+<sub>Medido en un equipo: Ryzen 5 3600, RTX 4060, Windows 10 22H2, 2560×1440, en muestras de 20 a 30 segundos. La RAM es la privada en uso, con la ventana de archivos
+cerrada y su índice de nombres apagado (ambos consumen aparte). En otros equipos variará.</sub>
 
 ## Un menú Inicio tuyo
 
@@ -48,7 +49,7 @@ neomatrix-dock reúne esas tareas en un programa nativo, con una sola página de
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img alt="Búsqueda de Sublime Text" src="docs/neomatrix-dock/start-search.jpg" width="100%"><br><sub><b>Búsqueda sin resultados web:</b> aplicaciones, ajustes y archivos, con sus acciones al lado.</sub></td>
+    <td width="50%" valign="top"><img alt="Búsqueda de Sublime Text" src="docs/neomatrix-dock/start-search.jpg" width="100%"><br><sub><b>Búsqueda sin resultados web:</b> aplicaciones y ajustes, con sus acciones al lado; archivos también, si activas el índice de nombres.</sub></td>
     <td width="50%" valign="top"><img alt="Una operación resuelta en la búsqueda" src="docs/neomatrix-dock/start-calculator.jpg" width="100%"><br><sub><b>Escribe una operación</b> y Entrar copia el resultado.</sub></td>
   </tr>
 </table>
@@ -83,9 +84,40 @@ Abajo, arriba, a la izquierda o a la derecha, con el tamaño, la separación y e
 
 <img alt="El Dock en vertical a la derecha" src="docs/neomatrix-dock/vertical.jpg" width="100%">
 
-El reloj, los iconos y las notificaciones tienen su propia isla en la esquina que elijas:
+## La isla: reloj, iconos y controles, en la esquina que elijas
 
-<img alt="La isla con campana, reloj e iconos" src="docs/neomatrix-dock/island.jpg" width="360">
+La otra mitad de la barra de Windows (reloj, iconos, sonido, red, seguridad y notificaciones) pasa a ser una isla pequeña. Puede ir en
+**cualquiera de las cuatro esquinas**, en su orden normal o **en espejo**:
+
+<img alt="La misma isla en las cuatro esquinas: en espejo, con todos los iconos, naranja con los iconos en dos filas y con el color del Dock" src="docs/neomatrix-dock/island-corners.jpg" width="100%">
+
+| Tú decides | Opciones |
+|---|---|
+| **Dónde** | Arriba o abajo, a la izquierda o a la derecha |
+| **Orden** | Normal o en espejo |
+| **Iconos** | Unos pocos y el resto tras una flecha, o todos; compactos; en dos filas; ocultar el que quieras |
+| **Color** | El del Dock, un segundo color del fondo, uno elegido por ti, o cristal |
+| **Forma** | Redondeo, opacidad y distancia al borde |
+| **Cuándo se ve** | Siempre, u oculta hasta que acercas el puntero, con las esperas que fijes |
+| **Si se ve** | Apágala y vuelve la barra de Windows |
+
+El Dock y la isla pueden llevar cada uno su color:
+
+<img alt="Dock violeta e isla naranja" src="docs/neomatrix-dock/island-own-colours.jpg" width="100%">
+
+Al pulsar sus símbolos se abre el **centro de control**: red, Bluetooth, la música, el volumen con su salida y el brillo de cada monitor que lo permita.
+
+<img alt="Centro de control abierto desde la isla" src="docs/neomatrix-dock/island-control-centre.jpg" width="70%">
+
+### HyperIsland: avisos que aparecen y se van
+
+Una cápsula crece un momento cuando algo cambia: volumen, brillo, canción, auriculares, cargador, idioma del teclado, Bloq Mayús, modo avión, una
+copia larga o un USB que ya se puede retirar. También funciona con la barra de Windows.
+
+<img alt="HyperIsland con el volumen y Bloq Mayús" src="docs/neomatrix-dock/hyperisland.jpg" width="60%">
+
+<sub>HyperIsland y el centro de control vienen de RustyFiles. La isla separada, sus esquinas, el espejo, su color propio y los avisos sin el Dock son
+de neomatrix-dock.</sub>
 
 ## En qué se diferencia
 
@@ -115,8 +147,16 @@ mosaico y motor de temas, y Windhawk llega a sitios a los que este no llega.</su
 
 ## Probarlo
 
-Está en una fase temprana: **aún no hay instalador, se compila.** Necesitas [Rust](https://rustup.rs) 1.95 o posterior y las Visual Studio Build
-Tools con «Desarrollo para el escritorio con C++».
+**[Descarga la última versión](https://github.com/neomatrixcode/neomatrix-dock/releases/latest)** (Windows 10 y 11, Intel o AMD de 64 bits). Descomprime la carpeta y abre `neomatrix-dock.exe`: no se instala
+nada ni hacen falta permisos de administrador. El Dock, la isla, el menú Inicio y tres widgets salen encendidos, y los ajustes se quedan en esa carpeta. Para
+quitarlo, apaga el Dock en Ajustes, cierra el programa y borra la carpeta.
+
+Es una versión temprana y **aún sin firmar**: Windows puede avisar con «Windows protegió su PC». Cada versión publica el SHA-256 de su archivo, o puedes compilarla.
+
+<details>
+<summary><b>Compilar desde el código</b></summary>
+
+Necesitas [Rust](https://rustup.rs) 1.95 o posterior y las Visual Studio Build Tools con «Desarrollo para el escritorio con C++».
 
 ```powershell
 git clone https://github.com/neomatrixcode/neomatrix-dock
@@ -124,8 +164,13 @@ cd neomatrix-dock
 cargo run --release --locked -p rf-app --bin rustyfiles
 ```
 
-Después activa **Ajustes › Dock y shell › Dock** y **Solo la cápsula**. Por dentro el programa sigue llamándose *rustyfiles*. Si ya usas RustyFiles,
-comparten ajustes: copia antes `%APPDATA%\rustyfiles`.
+Después activa **Ajustes › Dock y shell › Dock** y **Solo la cápsula**. Compilado así comparte ajustes con RustyFiles si lo tienes instalado: copia antes
+`%APPDATA%\rustyfiles`.
+
+</details>
+
+Por dentro el programa sigue llamándose *rustyfiles*. Con el fondo de cristal en Windows 10, el Dock no sale en las capturas de pantalla; con el sólido, que es
+el de la descarga, sí.
 
 ## Apoya el proyecto
 

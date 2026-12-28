@@ -32,11 +32,12 @@ neomatrix-dock brings those jobs together in one native program, with one settin
 
 | | |
 |---|---|
-| **63–70 MB** | private memory of the whole program with five live widgets on |
+| **63–71 MB** | of RAM for the Dock, the island, the Start menu and the widgets together |
 | **8–16 ms per second** | of processor time with the Dock on screen and music playing: about 1 % of one core |
 | **0 threads, 0 timers** | for a widget that is switched off |
 
-<sub>Measured on one PC: Ryzen 5 3600, RTX 4060, Windows 10 22H2, 2560×1440, over 30-second samples. Your numbers will differ.</sub>
+<sub>Measured on one PC: Ryzen 5 3600, RTX 4060, Windows 10 22H2, 2560×1440, over 20 to 30-second samples. RAM is the private working set, with the file
+manager's window closed and its file name index off (both take more). Your numbers will differ.</sub>
 
 ## A Start menu that is yours
 
@@ -49,7 +50,7 @@ neomatrix-dock brings those jobs together in one native program, with one settin
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img alt="Start menu search showing Sublime Text and its actions" src="docs/neomatrix-dock/start-search.jpg" width="100%"><br><sub><b>Search without web results.</b> Apps, settings and files, with their actions beside them.</sub></td>
+    <td width="50%" valign="top"><img alt="Start menu search showing Sublime Text and its actions" src="docs/neomatrix-dock/start-search.jpg" width="100%"><br><sub><b>Search without web results.</b> Apps and settings, with their actions beside them; files too, once you turn on the name index.</sub></td>
     <td width="50%" valign="top"><img alt="Start menu search working out a sum" src="docs/neomatrix-dock/start-calculator.jpg" width="100%"><br><sub><b>Type a sum, get the answer.</b> Enter copies it.</sub></td>
   </tr>
 </table>
@@ -90,9 +91,41 @@ Bottom, top, left or right. Icon size, spacing and order are yours, and it can h
 
 <img alt="The Dock standing vertically at the right edge of the screen, with its widgets as rings" src="docs/neomatrix-dock/vertical.jpg" width="100%">
 
-The clock, the tray icons and the notifications have a small island of their own, in the corner you choose, mirrored if you like:
+## The island: clock, tray and controls, in the corner you choose
 
-<img alt="The small island with the notification bell, the clock and the tray icons" src="docs/neomatrix-dock/island.jpg" width="360">
+The other half of Windows' taskbar (clock, tray icons, sound, network, security, notifications) becomes a small island of its own. It can
+stand in **any of the four corners**, in its normal order or **mirrored**, so that the bell or the arrow is the part nearest the edge:
+
+<img alt="The same island in the four corners of the screen: mirrored at the top left, with every tray icon at the top right, orange with the icons in two rows at the bottom left, and in the Dock's colour at the bottom right" src="docs/neomatrix-dock/island-corners.jpg" width="100%">
+
+| You decide | Choices |
+|---|---|
+| **Where** | Top left, top right, bottom left or bottom right |
+| **Order** | Normal or mirrored |
+| **Tray icons** | A few with the rest behind an arrow, or all of them; compact; in two rows; hide any one |
+| **Colour** | The Dock's, a second colour from the wallpaper, one you pick, or glass |
+| **Shape** | Corner roundness, opacity, distance from the edge |
+| **When it shows** | Always, or hidden until the pointer reaches the edge, with the waits you set |
+| **Whether it shows** | Turn it off and Windows' own taskbar comes back |
+
+Dock and island can each have a colour of their own:
+
+<img alt="A violet Dock with an orange island in the bottom left corner" src="docs/neomatrix-dock/island-own-colours.jpg" width="100%">
+
+Click its symbols and it opens into a **control centre**: network, Bluetooth, the music playing, volume with a choice of output, and the
+brightness of each monitor that allows it.
+
+<img alt="The control centre open from the island: Ethernet, Bluetooth, the song playing, volume and the brightness of three monitors" src="docs/neomatrix-dock/island-control-centre.jpg" width="70%">
+
+### HyperIsland: alerts that appear and go
+
+A capsule grows out for a moment when something changes: volume, brightness, a new song, a headset, the charger, the keyboard language, Caps
+Lock, airplane mode, a long copy or a USB drive that is safe to remove. It also works with Windows' own taskbar.
+
+<img alt="HyperIsland showing the volume at 12 % and Caps Lock turned on" src="docs/neomatrix-dock/hyperisland.jpg" width="60%">
+
+<sub>HyperIsland and the control centre come from RustyFiles. The separate island, its corners, its mirrored order and its own colour are
+neomatrix-dock's, as are HyperIsland's alerts without the Dock.</sub>
 
 ## Keep Windows' taskbar, if you like it
 
@@ -130,8 +163,16 @@ directed and tried on a real PC by its author.
 
 ## Try it
 
-It is at an early stage: **there is no installer yet, it is built from source.** You need [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio Build Tools
-with "Desktop development with C++".
+**[Download the latest version](https://github.com/neomatrixcode/neomatrix-dock/releases/latest)** (Windows 10 and 11, 64-bit Intel or AMD). Unzip the folder and open `neomatrix-dock.exe`: there is nothing to
+install and no administrator rights are needed. The Dock, the island, the Start menu and three widgets are on from the first start, and the settings stay in
+the same folder. To remove it, turn the Dock off in Settings, quit and delete the folder.
+
+It is an early preview and **not signed yet**, so Windows may say "Windows protected your PC". Each release lists the SHA-256 of its file, or you can build it yourself.
+
+<details>
+<summary><b>Build from source</b></summary>
+
+You need [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio Build Tools with "Desktop development with C++".
 
 ```powershell
 git clone https://github.com/neomatrixcode/neomatrix-dock
@@ -139,8 +180,13 @@ cd neomatrix-dock
 cargo run --release --locked -p rf-app --bin rustyfiles
 ```
 
-Then turn on **Settings › Dock and shell › Dock** and **Capsule only**. The program still calls itself *rustyfiles* inside. If you already use
-RustyFiles, both share their settings: copy `%APPDATA%\rustyfiles` first.
+Then turn on **Settings › Dock and shell › Dock** and **Capsule only**. Built this way it shares its settings with an installed RustyFiles: copy
+`%APPDATA%\rustyfiles` first.
+
+</details>
+
+The program still calls itself *rustyfiles* inside. With the glass background on Windows 10, the Dock does not show in screenshots; with the solid one, the
+download's default, it does.
 
 Daily use so far is on Windows 10 with an NVIDIA card. Reports from Windows 11 and other hardware are very welcome.
 

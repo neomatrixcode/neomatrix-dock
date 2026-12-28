@@ -1,0 +1,24 @@
+neomatrix-dock 0.1.0 (first public preview)
+
+ENGLISH
+1. Unzip the whole folder somewhere you can write to, such as Documents. Do not run it from inside the zip.
+2. Open neomatrix-dock.exe. The Dock appears at the bottom and the island at the top right.
+   A file manager window, RustyFiles, opens too: it is part of the program and you may close it.
+3. To change anything, right-click the Dock and open its settings.
+
+It is not signed yet, so Windows may say "Windows protected your PC". Check the SHA-256 on the release page first.
+Settings stay in the "data" folder. Nothing needs administrator rights.
+To remove it: turn the Dock off in Settings (Windows' taskbar comes back), quit the program and delete the folder.
+
+ESPANOL
+1. Descomprime la carpeta completa donde puedas escribir, por ejemplo en Documentos. No lo abras dentro del zip.
+2. Abre neomatrix-dock.exe. El Dock aparece abajo y la isla arriba a la derecha.
+   Tambien se abre una ventana del gestor de archivos, RustyFiles: es parte del programa y puedes cerrarla.
+3. Para cambiar algo, clic derecho en el Dock y abre sus ajustes.
+
+Aun no esta firmado: Windows puede avisar con "Windows protegio su PC". Comprueba antes el SHA-256 de la pagina del Release.
+Los ajustes se quedan en la carpeta "data". No necesita permisos de administrador.
+Para quitarlo: apaga el Dock en Ajustes (vuelve la barra de Windows), cierra el programa y borra la carpeta.
+
+https://github.com/neomatrixcode/neomatrix-dock
+Built on RustyFiles by Ozer Guzel (MIT). See LICENSE and THIRD-PARTY-NOTICES.md.

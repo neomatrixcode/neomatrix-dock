@@ -19,7 +19,15 @@ fn main() -> ExitCode {
     let Ok(me) = std::env::current_exe() else { return ExitCode::FAILURE };
     let update = me.with_file_name("Update.exe");
     if !update.exists() {
-        return ExitCode::FAILURE;
+        // neomatrix-dock's zip has no updater: the program itself is started
+        let program = me.with_file_name("current").join("rustyfiles.exe");
+        return match Command::new(program).args(std::env::args_os().skip(1)).spawn() {
+            Ok(child) => {
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id()) };
+                ExitCode::SUCCESS
+            }
+            Err(_) => ExitCode::FAILURE,
+        };
     }
     // (no console window for Update.exe: it is a console program)
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
